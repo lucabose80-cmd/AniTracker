@@ -10,6 +10,7 @@ import {
   FieldValue,
 } from "firebase/firestore";
 import { AniListDate, AniListMedia } from "@/types/anilist";
+import { assertNativeOnlineWrite } from "@/lib/nativeOffline";
 
 export interface CalendarOverride {
   work_id: string;
@@ -105,6 +106,7 @@ export async function setCalendarOverride(
   rhythmType?: "strict" | "flexible" | null,
   flexibleDayRange?: { minDay: number; maxDay: number } | null
 ): Promise<void> {
+  assertNativeOnlineWrite("Kalender-Änderung");
   if (!db || !work_id?.trim()) return;
 
   const cleanId = work_id.trim();
@@ -174,6 +176,7 @@ export async function setCalendarOverride(
 }
 
 export async function clearManualMaxEpisode(work_id: string): Promise<void> {
+  assertNativeOnlineWrite("Kalender-Änderung");
   if (!db || !work_id?.trim()) return;
   try {
     const cleanId = work_id.trim();
@@ -190,6 +193,7 @@ export async function clearManualMaxEpisode(work_id: string): Promise<void> {
 }
 
 export async function deleteCalendarOverride(work_id: string): Promise<void> {
+  assertNativeOnlineWrite("Kalender-Änderung");
   if (!db || !work_id?.trim()) return;
   try {
     const cleanId = work_id.trim();
@@ -205,6 +209,7 @@ export async function deleteCalendarOverride(work_id: string): Promise<void> {
  * manualMaxEpisode and manualAvailableEps if set.
  */
 export async function resetScheduleOverride(work_id: string): Promise<void> {
+  assertNativeOnlineWrite("Kalender-Reset");
   if (!db || !work_id?.trim()) return;
   try {
     const cleanId = work_id.trim();

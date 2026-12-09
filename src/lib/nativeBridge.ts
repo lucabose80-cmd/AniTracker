@@ -11,6 +11,7 @@ import {
 } from "@/lib/platform";
 import { CURRENT_APP_VERSION } from "@/lib/version";
 import { toast } from "@/lib/ui-feedback";
+import { isNativeOffline } from "@/lib/nativeOffline";
 
 const OTA_MANIFEST_URL = `${PRODUCTION_BASE_URL.replace(/\/+$/, "")}/ota-manifest.json`;
 const OTA_PENDING_VERSION_KEY = "anipulse_ota_pending_version";
@@ -112,6 +113,13 @@ export async function checkOtaUpdate(options?: {
     return {
       status: "not-native",
       message: "OTA-Updates sind nur in der Android-App verfügbar.",
+    };
+  }
+
+  if (isNativeOffline()) {
+    return {
+      status: "error",
+      message: "Kein Internet – Update-Prüfung erst wieder online möglich.",
     };
   }
 
@@ -309,6 +317,9 @@ export async function requestNativePushToken(
   userId: string
 ): Promise<string | undefined> {
   if (!isNativeApp()) return undefined;
+  if (isNativeOffline()) {
+    throw new Error("Offline – Push-Registrierung erst wieder mit Internet möglich.");
+  }
 
   let perm = await PushNotifications.checkPermissions();
   if (perm.receive !== "granted") {
@@ -386,7 +397,7 @@ export async function requestNativePushToken(
 export async function syncNativePushToken(
   userId: string
 ): Promise<string | null> {
-  if (!isNativeApp() || !userId) return null;
+  if (!isNativeApp() || isNativeOffline() || !userId) return null;
   try {
     const perm = await PushNotifications.checkPermissions();
     if (perm.receive !== "granted") return null;

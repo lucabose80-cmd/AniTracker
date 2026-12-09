@@ -11,6 +11,7 @@ import {
   getDocs,
 } from "firebase/firestore";
 import { UserWork } from "@/types/database";
+import { assertNativeOnlineWrite } from "@/lib/nativeOffline";
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
   const result: Record<string, unknown> = {};
@@ -36,6 +37,7 @@ export async function saveUserWork(
   workId: string,
   data: Partial<UserWork>
 ) {
+  assertNativeOnlineWrite("Bibliothek-Änderung");
   if (!db) throw new Error("Firestore ist nicht initialisiert");
 
   const docId = `${userId}_${workId}`;
@@ -122,6 +124,7 @@ export async function getAllCommunityWorks(): Promise<UserWork[]> {
 
 // Löscht ein Werk aus der Bibliothek
 export async function removeUserWork(userId: string, workId: string) {
+  assertNativeOnlineWrite("Entfernen aus der Bibliothek");
   if (!db) return;
   const docId = `${userId}_${workId}`;
   const docRef = doc(db, "user_works", docId);
@@ -133,6 +136,7 @@ export async function updateEpisodeProgress(
   workId: string,
   current_episode: number
 ): Promise<void> {
+  assertNativeOnlineWrite("Fortschritt-Änderung");
   if (!db) return;
   const docId = `${userId}_${workId}`;
   const docRef = doc(db, "user_works", docId);
@@ -165,6 +169,7 @@ export async function updateUserWorkStatus(
   workId: string,
   status: UserWork["status"]
 ): Promise<void> {
+  assertNativeOnlineWrite("Status-Änderung");
   if (!db) return;
   const docId = `${userId}_${workId}`;
   const docRef = doc(db, "user_works", docId);

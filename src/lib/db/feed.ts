@@ -21,6 +21,11 @@ import {
 } from "@/types/database";
 import { getUserProfile } from "@/lib/db/users";
 import { apiUrl } from "@/lib/platform";
+import {
+  assertNativeOnlineWrite,
+  isNativeOffline,
+  notifyNativeOfflineReadOnly,
+} from "@/lib/nativeOffline";
 
 export async function createActivity(
   user_id: string,
@@ -30,6 +35,7 @@ export async function createActivity(
   details?: string,
   episode_num?: number
 ): Promise<ActivityFeed | null> {
+  assertNativeOnlineWrite("Feed-Beitrag");
   if (!db) return null;
 
   const feedRef = collection(db, "activity_feed");
@@ -154,6 +160,7 @@ export async function deleteActivity(
   activityId: string,
   userId?: string
 ): Promise<void> {
+  assertNativeOnlineWrite("Beitrag löschen");
   const { auth } = await import("@/lib/firebase");
   const uid = userId || auth?.currentUser?.uid;
   if (!uid) throw new Error("Nicht eingeloggt");
@@ -177,6 +184,7 @@ export async function addActivityComment(
   text: string,
   parentCommentId?: string
 ): Promise<ActivityComment | null> {
+  assertNativeOnlineWrite("Kommentar");
   if (!db) return null;
   const commentsRef = collection(db, "activity_comments");
   const newDocRef = doc(commentsRef);
@@ -354,6 +362,7 @@ export async function deleteActivityComment(
   commentId: string,
   activityId: string
 ): Promise<void> {
+  assertNativeOnlineWrite("Kommentar löschen");
   if (!db) return;
   const docRef = doc(db, "activity_comments", commentId);
   await deleteDoc(docRef);
@@ -434,6 +443,10 @@ async function callDismissApi(
 export async function markNotificationRead(
   notificationId: string
 ): Promise<void> {
+  if (isNativeOffline()) {
+    notifyNativeOfflineReadOnly();
+    return;
+  }
   if (!db || !notificationId) return;
   try {
     const notifRef = doc(db, "notifications", notificationId);
@@ -446,6 +459,10 @@ export async function markNotificationRead(
 export async function deleteNotification(
   notificationId: string
 ): Promise<void> {
+  if (isNativeOffline()) {
+    notifyNativeOfflineReadOnly();
+    return;
+  }
   if (!notificationId) return;
   const ok = await callDismissApi({
     action: "delete_notification",
@@ -469,6 +486,10 @@ export async function deleteAllNotifications(
   userId: string,
   tab: "ALL" | "RELEASES" = "ALL"
 ): Promise<void> {
+  if (isNativeOffline()) {
+    notifyNativeOfflineReadOnly();
+    return;
+  }
   if (!userId) return;
   const ok = await callDismissApi({
     action: "delete_all_notifications",
@@ -512,6 +533,10 @@ export async function deleteAllNotifications(
 export async function dismissCommunityActivity(
   activityId: string
 ): Promise<void> {
+  if (isNativeOffline()) {
+    notifyNativeOfflineReadOnly();
+    return;
+  }
   if (!activityId) return;
   await callDismissApi({
     action: "dismiss_activity",
@@ -524,6 +549,10 @@ export async function clearBellItems(
   activityIds: string[],
   dismissBefore: string
 ): Promise<boolean> {
+  if (isNativeOffline()) {
+    notifyNativeOfflineReadOnly();
+    return false;
+  }
   return callDismissApi({
     action: "clear_bell",
     tab,
@@ -535,6 +564,10 @@ export async function clearBellItems(
 export async function markAllNotificationsRead(
   userIdOrIds: string | string[]
 ): Promise<void> {
+  if (isNativeOffline()) {
+    notifyNativeOfflineReadOnly();
+    return;
+  }
   if (!db || !userIdOrIds) return;
 
   try {

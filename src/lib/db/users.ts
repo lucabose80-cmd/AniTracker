@@ -8,12 +8,14 @@ import {
   arrayUnion,
 } from "firebase/firestore";
 import { UserProfile } from "@/types/database";
+import { assertNativeOnlineWrite, isNativeOffline } from "@/lib/nativeOffline";
 
 export async function createUserProfile(
   uid: string,
   username: string,
   email: string
 ) {
+  assertNativeOnlineWrite("Profil-Erstellung");
   if (!db) throw new Error("Firestore ist nicht initialisiert");
 
   const docRef = doc(db, "users", uid);
@@ -63,6 +65,7 @@ export async function getAllUserProfiles(): Promise<UserProfile[]> {
 }
 
 export async function addToHistory(uid: string, workId: string) {
+  if (isNativeOffline()) return;
   if (!db) return;
   const docRef = doc(db, "users", uid);
   await setDoc(
@@ -79,6 +82,7 @@ export async function updateNotificationSettings(
   uid: string,
   settings: NonNullable<UserProfile["notification_settings"]>
 ) {
+  assertNativeOnlineWrite("Benachrichtigungs-Einstellungen");
   if (!db) return;
   const docRef = doc(db, "users", uid);
   await setDoc(
@@ -96,6 +100,7 @@ export async function updateUserProfileData(
   username: string,
   avatar_url: string
 ) {
+  assertNativeOnlineWrite("Profil-Bearbeitung");
   if (!db) return;
   const docRef = doc(db, "users", uid);
   await setDoc(

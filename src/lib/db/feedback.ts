@@ -22,6 +22,7 @@ import {
 } from "@/types/database";
 import { getUserProfile } from "@/lib/db/users";
 import { apiUrl } from "@/lib/platform";
+import { assertNativeOnlineWrite } from "@/lib/nativeOffline";
 
 export function getReviewItemTargetEpisode(item: ReviewListItem): number {
   if (
@@ -325,6 +326,7 @@ export async function createReviewList(
   title: string,
   items: ReviewListItem[]
 ): Promise<ActivityFeed | null> {
+  assertNativeOnlineWrite("Review speichern");
   if (!db) return null;
 
   const sanitizedItems = items.map(sanitizeReviewItem);
@@ -393,6 +395,7 @@ export async function updateReviewList(
   newTitle: string,
   newItems: ReviewListItem[]
 ): Promise<ActivityFeed | null> {
+  assertNativeOnlineWrite("Review aktualisieren");
   if (!db) return null;
 
   const activityRef = doc(db, "activity_feed", activityId);
@@ -539,6 +542,7 @@ export async function addSingleEpisodeFeedback(
   userId: string,
   item: ReviewListItem
 ): Promise<EpisodeFeedback | null> {
+  assertNativeOnlineWrite("Feedback speichern");
   if (!db) return null;
 
   const feedbackCol = collection(db, "episode_feedback");
@@ -571,6 +575,7 @@ export async function deleteSingleEpisodeFeedback(
   feedbackId: string,
   userId: string
 ): Promise<void> {
+  assertNativeOnlineWrite("Feedback löschen");
   if (!db || !feedbackId || !userId) return;
   const fbRef = doc(db, "episode_feedback", feedbackId);
   const snap = await getDoc(fbRef);
@@ -659,6 +664,7 @@ export async function toggleActivityReaction(
   userId: string,
   emoji: string
 ): Promise<Record<string, string[]>> {
+  assertNativeOnlineWrite("Reaktion");
   if (!db) return {};
 
   const activityRef = doc(db, "activity_feed", activityId);
@@ -716,6 +722,7 @@ export async function deleteReviewList(
   activityId: string,
   userId: string
 ): Promise<ReviewListItem[]> {
+  assertNativeOnlineWrite("Review löschen");
   if (!db) return [];
 
   const activityRef = doc(db, "activity_feed", activityId);

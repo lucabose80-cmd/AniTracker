@@ -183,9 +183,14 @@ export default function ProfilePage() {
 
   const handleToggle = async (key: keyof typeof notifySettings) => {
     if (!user) return;
-    const newSettings = { ...notifySettings, [key]: !notifySettings[key] };
+    const prevSettings = notifySettings;
+    const newSettings = { ...prevSettings, [key]: !prevSettings[key] };
     setNotifySettings(newSettings);
-    await updateNotificationSettings(user.uid, newSettings);
+    try {
+      await updateNotificationSettings(user.uid, newSettings);
+    } catch {
+      setNotifySettings(prevSettings);
+    }
   };
 
   const handleThemeChange = (theme: AccentTheme) => {

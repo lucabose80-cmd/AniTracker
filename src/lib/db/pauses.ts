@@ -1,5 +1,6 @@
 import { db } from '@/lib/firebase';
 import { doc, setDoc, getDocs, collection, deleteDoc } from 'firebase/firestore';
+import { assertNativeOnlineWrite } from '@/lib/nativeOffline';
 
 export interface WorkPauseRecord {
   work_id: string;
@@ -27,6 +28,7 @@ export async function pauseWorkUntil(
   userId: string,
   pausedUntilIso: string
 ): Promise<void> {
+  assertNativeOnlineWrite('Pausieren');
   if (!db || !workId) return;
   const ref = doc(db, 'work_pauses', workId);
   await setDoc(ref, {
@@ -54,6 +56,7 @@ export async function pauseWorkIndefinitely(workId: string, userId: string): Pro
 }
 
 export async function unpauseWork(workId: string): Promise<void> {
+  assertNativeOnlineWrite('Pause aufheben');
   if (!db || !workId) return;
   const ref = doc(db, 'work_pauses', workId);
   await deleteDoc(ref);

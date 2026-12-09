@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { disableNetwork, enableNetwork } from "firebase/firestore";
 import { useAppStore, applyAccentThemeToDocument } from "@/lib/store";
 import { auth, db } from "@/lib/firebase";
 import { syncExistingPushToken, setupOnMessage } from "@/lib/fcm";
@@ -46,12 +47,37 @@ export function ServiceWorkerManager() {
         .catch(console.warn);
     }
 
-    // Online/Offline Detection
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
+    // Online/Offline Detection (Web stays unchanged; native app syncs Firestore network + reload)
+    let wasOffline = !navigator.onLine;
+    const syncNativeNetworkState = (online: boolean, allowReload: boolean) => {
+      setIsOnline(online);
+      if (!nativeApp) return;
+      if (online) {
+        enableNetwork(db).catch(() => {});
+        if (wasOffline && allowReload) {
+          useAppStore.getState().triggerReload();
+        }
+        wasOffline = false;
+      } else {
+        wasOffline = true;
+        disableNetwork(db).catch(() => {});
+      }
+    };
+
+    const handleOnline = () => syncNativeNetworkState(true, true);
+    const handleOffline = () => syncNativeNetworkState(false, false);
+    const handleVisibilityChange = () => {
+      if (nativeApp && document.visibilityState === "visible") {
+        syncNativeNetworkState(navigator.onLine, true);
+      }
+    };
+
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
-    setIsOnline(navigator.onLine);
+    if (nativeApp) {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+    syncNativeNetworkState(navigator.onLine, false);
 
     // Foreground push handler (Web only; native foreground push handled in NativeAppManager)
     const unsubscribeForegroundFcm = !nativeApp
@@ -151,7 +177,9 @@ export function ServiceWorkerManager() {
           if (!nativeApp) {
             setupVersionCheck(user);
           }
-          syncExistingPushToken(user.uid).catch(console.warn);
+          if (!nativeApp || navigator.onLine) {
+            syncExistingPushToken(user.uid).catch(console.warn);
+          }
 
           const { collection, query, where, onSnapshot } = await import(
             "firebase/firestore"
@@ -193,6 +221,9 @@ export function ServiceWorkerManager() {
       isDisposed = true;
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
+      if (nativeApp) {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
       if (unsubscribeForegroundFcm) unsubscribeForegroundFcm();
       cleanupUserListeners();
       if (unsubscribeAuth) unsubscribeAuth();
