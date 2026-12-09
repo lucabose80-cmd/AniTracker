@@ -39,3 +39,11 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# capacitor & ota
+/public/ota-bundle.zip
+/public/ota-manifest.json
+/.cap-build-backup/
+/android/app/release.keystore
+/android/app/google-services.json
+AniPulse.apk

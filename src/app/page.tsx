@@ -20,6 +20,7 @@ import { AniListMedia, getAniListTitle } from "@/types/anilist";
 import { useAppStore } from "@/lib/store";
 import { toast } from "@/lib/ui-feedback";
 import WhatsAppReviewFeed from "@/components/ui/WhatsAppReviewFeed";
+import { workHref } from "@/lib/platform";
 
 interface CalendarStripItem {
   work_id: string;
@@ -335,7 +336,7 @@ function HomeContent() {
                   key={item.work_id}
                   className="snap-start shrink-0 w-64 bg-surface border border-white/10 rounded-2xl p-2.5 flex items-center gap-3 shadow-sm"
                 >
-                  <Link href={`/work/${item.work_id}`} className="shrink-0">
+                  <Link href={workHref(item.work_id)} className="shrink-0">
                     {item.cover ? (
                       <img
                         src={item.cover}
@@ -349,7 +350,7 @@ function HomeContent() {
 
                   <div className="flex-1 min-w-0 flex flex-col gap-1">
                     <Link
-                      href={`/work/${item.work_id}`}
+                      href={workHref(item.work_id)}
                       className="text-xs font-bold text-white hover:text-accent-light truncate transition-colors"
                     >
                       {item.title}

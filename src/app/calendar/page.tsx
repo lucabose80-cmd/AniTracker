@@ -33,6 +33,7 @@ import {
   Check,
 } from "lucide-react";
 import Link from "next/link";
+import { workHref } from "@/lib/platform";
 import { format, formatDistanceToNow } from "date-fns";
 import { de } from "date-fns/locale";
 import { usePathname } from "next/navigation";
@@ -451,7 +452,7 @@ export default function CalendarPage() {
                       className="flex items-center justify-between gap-2 bg-surface/90 border border-amber-500/20 rounded-xl p-2"
                     >
                       <Link
-                        href={`/work/${strId}`}
+                        href={workHref(strId)}
                         className="flex items-center gap-2.5 min-w-0 flex-1"
                       >
                         {cover ? (
@@ -675,7 +676,7 @@ export default function CalendarPage() {
 
                         return (
                           <Link
-                            href={`/work/${strId}`}
+                            href={workHref(strId)}
                             key={strId}
                             className="flex items-center gap-3 p-2.5 bg-surface-elevated border border-gray-800/90 hover:border-accent-border-strong rounded-xl transition-colors group"
                           >
@@ -829,7 +830,7 @@ export default function CalendarPage() {
                     return (
                       <Link
                         key={strId}
-                        href={`/work/${strId}`}
+                        href={workHref(strId)}
                         className="flex items-center gap-2.5 p-2 bg-surface border border-gray-800 hover:border-accent-border-strong rounded-xl transition-colors group"
                       >
                         {cover ? (

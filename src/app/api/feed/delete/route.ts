@@ -1,4 +1,9 @@
 import { NextResponse } from "next/server";
+import { corsOptionsResponse, withCors } from "@/lib/cors";
+
+export async function OPTIONS() {
+  return corsOptionsResponse();
+}
 
 export async function POST(req: Request) {
   try {
@@ -6,7 +11,9 @@ export async function POST(req: Request) {
     const { activityId, userId } = await req.json();
 
     if (!activityId || !userId) {
-      return NextResponse.json({ error: "Fehlende Parameter" }, { status: 400 });
+      return withCors(
+        NextResponse.json({ error: "Fehlende Parameter" }, { status: 400 })
+      );
     }
 
     // 1. Find the activity document
@@ -21,7 +28,9 @@ export async function POST(req: Request) {
         .get();
 
       if (qSnap.empty) {
-        return NextResponse.json({ error: "Aktivität nicht gefunden" }, { status: 404 });
+        return withCors(
+          NextResponse.json({ error: "Aktivität nicht gefunden" }, { status: 404 })
+        );
       }
       actDocRef = qSnap.docs[0].ref;
       actSnap = qSnap.docs[0];
@@ -31,9 +40,11 @@ export async function POST(req: Request) {
 
     // 2. Ownership check
     if (actData.user_id !== userId) {
-      return NextResponse.json(
-        { error: "Nur der Ersteller kann diesen Beitrag löschen." },
-        { status: 403 }
+      return withCors(
+        NextResponse.json(
+          { error: "Nur der Ersteller kann diesen Beitrag löschen." },
+          { status: 403 }
+        )
       );
     }
 
@@ -45,9 +56,11 @@ export async function POST(req: Request) {
       .get();
 
     if (!commentsSnap.empty || (actData.comments_count && actData.comments_count > 0)) {
-      return NextResponse.json(
-        { error: "Dieser Beitrag kann nicht mehr gelöscht werden, da bereits Kommentare existieren." },
-        { status: 400 }
+      return withCors(
+        NextResponse.json(
+          { error: "Dieser Beitrag kann nicht mehr gelöscht werden, da bereits Kommentare existieren." },
+          { status: 400 }
+        )
       );
     }
 
@@ -70,11 +83,11 @@ export async function POST(req: Request) {
       console.warn("Failed to delete related notifications:", nErr);
     }
 
-    return NextResponse.json({ success: true });
+    return withCors(NextResponse.json({ success: true }));
   } catch (err: unknown) {
     console.error("API delete activity error:", err);
     const message =
       err instanceof Error ? err.message : "Fehler beim Löschen des Beitrags";
-    return NextResponse.json({ error: message }, { status: 500 });
+    return withCors(NextResponse.json({ error: message }, { status: 500 }));
   }
 }

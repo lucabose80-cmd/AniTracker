@@ -17,6 +17,7 @@ import { MessageSquarePlus, Star, Trash2, X } from "lucide-react";
 import { useAppStore } from "@/lib/store";
 import { confirmAction, toast } from "@/lib/ui-feedback";
 import { SpoilerText } from "@/components/ui/SpoilerText";
+import { profileHref } from "@/lib/platform";
 
 function sortFeedbackDesc(a: EpisodeFeedback, b: EpisodeFeedback): number {
   if (b.episode_num !== a.episode_num) {
@@ -412,7 +413,7 @@ export function WorkSocialFeed({
                 <div className="flex items-center justify-between gap-2 flex-wrap mb-2">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <Link
-                      href={isOwn ? "/profile" : `/profile/${item.user_id}`}
+                      href={isOwn ? "/profile" : profileHref(item.user_id)}
                       className="flex items-center gap-2.5 min-w-0 group/author hover:opacity-90 transition-opacity"
                       title={`Profil von ${username} ansehen`}
                     >

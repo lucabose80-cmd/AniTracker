@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { useAppStore, applyAccentThemeToDocument } from "@/lib/store";
 import { auth, db } from "@/lib/firebase";
 import { syncExistingPushToken, setupOnMessage } from "@/lib/fcm";
+import { isNativeApp } from "@/lib/platform";
 import type { User } from "firebase/auth";
 
 export function ServiceWorkerManager() {
@@ -17,9 +18,10 @@ export function ServiceWorkerManager() {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    const nativeApp = isNativeApp();
 
-    // Register /sw.js and unregister legacy firebase-messaging-sw.js
-    if ("serviceWorker" in navigator) {
+    // Register /sw.js and unregister legacy firebase-messaging-sw.js (Web only; native uses Capgo + Capacitor Push)
+    if (!nativeApp && "serviceWorker" in navigator) {
       navigator.serviceWorker
         .getRegistrations()
         .then(async (registrations) => {
@@ -51,37 +53,39 @@ export function ServiceWorkerManager() {
     window.addEventListener("offline", handleOffline);
     setIsOnline(navigator.onLine);
 
-    // Foreground push handler
-    const unsubscribeForegroundFcm = setupOnMessage((payload) => {
-      if (
-        typeof Notification !== "undefined" &&
-        Notification.permission === "granted" &&
-        payload?.notification
-      ) {
-        navigator.serviceWorker.ready
-          .then((reg) => {
-            const notifTag =
-              payload.data?.tag ||
-              `anipulse-fg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-            const notifIcon =
-              payload.notification?.icon ||
-              payload.data?.icon ||
-              "/anipulse-192x192.png";
-            reg.showNotification(payload.notification?.title || "AniPulse", {
-              body: payload.notification?.body || "",
-              icon: notifIcon,
-              badge: "/anipulse-badge-96.png",
-              tag: notifTag,
-              renotify: true,
-              requireInteraction: true,
-              silent: false,
-              vibrate: [200, 100, 200],
-              data: payload.data,
-            } as NotificationOptions);
-          })
-          .catch(() => {});
-      }
-    });
+    // Foreground push handler (Web only; native foreground push handled in NativeAppManager)
+    const unsubscribeForegroundFcm = !nativeApp
+      ? setupOnMessage((payload) => {
+          if (
+            typeof Notification !== "undefined" &&
+            Notification.permission === "granted" &&
+            payload?.notification
+          ) {
+            navigator.serviceWorker.ready
+              .then((reg) => {
+                const notifTag =
+                  payload.data?.tag ||
+                  `anipulse-fg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                const notifIcon =
+                  payload.notification?.icon ||
+                  payload.data?.icon ||
+                  "/anipulse-192x192.png";
+                reg.showNotification(payload.notification?.title || "AniPulse", {
+                  body: payload.notification?.body || "",
+                  icon: notifIcon,
+                  badge: "/anipulse-badge-96.png",
+                  tag: notifTag,
+                  renotify: true,
+                  requireInteraction: true,
+                  silent: false,
+                  vibrate: [200, 100, 200],
+                  data: payload.data,
+                } as NotificationOptions);
+              })
+              .catch(() => {});
+          }
+        })
+      : () => {};
 
     let unsubscribeVersionListener: (() => void) | null = null;
     let unsubscribeNotifications: (() => void) | null = null;
@@ -144,7 +148,9 @@ export function ServiceWorkerManager() {
         cleanupUserListeners();
 
         if (user && !isDisposed) {
-          setupVersionCheck(user);
+          if (!nativeApp) {
+            setupVersionCheck(user);
+          }
           syncExistingPushToken(user.uid).catch(console.warn);
 
           const { collection, query, where, onSnapshot } = await import(

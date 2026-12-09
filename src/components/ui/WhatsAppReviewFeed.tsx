@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { profileHref, workHref } from "@/lib/platform";
 import { formatDistanceToNow, format } from "date-fns";
 import { de } from "date-fns/locale";
 import {
@@ -1579,7 +1580,7 @@ export default function WhatsAppReviewFeed({
                     <div className="flex items-center gap-2 min-w-0">
                       <Link
                         href={
-                          isOwn ? "/profile" : `/profile/${activity.user_id}`
+                          isOwn ? "/profile" : profileHref(activity.user_id)
                         }
                         className="flex items-center gap-2 min-w-0 group/author hover:opacity-90 transition-opacity"
                         title={`Profil von ${authorName} ansehen`}
@@ -1654,7 +1655,7 @@ export default function WhatsAppReviewFeed({
                             >
                               <div className="flex items-start gap-2.5">
                                 <Link
-                                  href={`/work/${item.work_id}`}
+                                  href={workHref(item.work_id)}
                                   className="shrink-0 block mt-0.5"
                                 >
                                   {item.work_cover ? (
@@ -1672,7 +1673,7 @@ export default function WhatsAppReviewFeed({
                                   <div className="flex items-center justify-between gap-2">
                                     <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                                       <Link
-                                        href={`/work/${item.work_id}`}
+                                        href={workHref(item.work_id)}
                                         className="text-[11px] font-medium text-gray-400 hover:text-accent-light transition-colors truncate max-w-[180px]"
                                       >
                                         {item.work_title}
@@ -1781,7 +1782,7 @@ export default function WhatsAppReviewFeed({
                                                   href={
                                                     isMe
                                                       ? "/profile"
-                                                      : `/profile/${comp.user_id}`
+                                                      : profileHref(comp.user_id)
                                                   }
                                                   className="font-bold text-accent-light hover:underline"
                                                 >
@@ -1861,7 +1862,7 @@ export default function WhatsAppReviewFeed({
                             wDetails?.coverImage?.extraLarge;
                           return wDetails ? (
                             <Link
-                              href={`/work/${activity.work_id}`}
+                              href={workHref(activity.work_id)}
                               className="flex items-center gap-2.5 bg-black/20 border border-white/5 hover:border-accent-border rounded-xl p-2 transition-colors"
                             >
                               {wCover ? (
@@ -1884,7 +1885,7 @@ export default function WhatsAppReviewFeed({
                             </Link>
                           ) : (
                             <Link
-                              href={`/work/${activity.work_id}`}
+                              href={workHref(activity.work_id)}
                               className="inline-block mt-0.5 text-accent-text hover:underline font-semibold"
                             >
                               Werk ansehen →
@@ -2015,7 +2016,7 @@ export default function WhatsAppReviewFeed({
                                   href={
                                     isOwnComment
                                       ? "/profile"
-                                      : `/profile/${c.user_id}`
+                                      : profileHref(c.user_id)
                                   }
                                   className="shrink-0 mt-0.5 hover:opacity-90 transition-opacity"
                                   title={`Profil von ${cName} ansehen`}
@@ -2039,7 +2040,7 @@ export default function WhatsAppReviewFeed({
                                         href={
                                           isOwnComment
                                             ? "/profile"
-                                            : `/profile/${c.user_id}`
+                                            : profileHref(c.user_id)
                                         }
                                         className="text-[11px] font-bold text-accent-light hover:underline"
                                       >

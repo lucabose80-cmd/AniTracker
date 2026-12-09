@@ -705,6 +705,18 @@ export async function GET(req: Request) {
                 type: "releases",
                 icon: coverUrl,
               },
+              android: {
+                priority: "high" as const,
+                notification: {
+                  channelId: "anipulse_default",
+                  icon: "ic_stat_anipulse",
+                  color: "#10b981",
+                  tag: `release-${workIdStr}-${targetEpisode}`,
+                  ...(coverUrl && coverUrl !== DEFAULT_ICON_URL
+                    ? { imageUrl: coverUrl }
+                    : {}),
+                },
+              },
               webpush: {
                 headers: { Urgency: "high", TTL: "86400" },
                 notification: {
@@ -823,6 +835,18 @@ export async function GET(req: Request) {
                     body: `Episode ${dubEpNum} von ${workTitle} ist jetzt online.`,
                   },
                   data: { link: `/work/${wid}`, type: "releases", icon: coverUrl },
+                  android: {
+                    priority: "high" as const,
+                    notification: {
+                      channelId: "anipulse_default",
+                      icon: "ic_stat_anipulse",
+                      color: "#10b981",
+                      tag: `release-${wid}-${dubEpNum}`,
+                      ...(coverUrl && coverUrl !== DEFAULT_ICON_URL
+                        ? { imageUrl: coverUrl }
+                        : {}),
+                    },
+                  },
                   webpush: {
                     headers: { Urgency: "high", TTL: "86400" },
                     notification: {
@@ -961,6 +985,19 @@ export async function GET(req: Request) {
                       link: `/work/${workId}`,
                       type: "releases",
                       icon: wishlistCoverUrl,
+                    },
+                    android: {
+                      priority: "high" as const,
+                      notification: {
+                        channelId: "anipulse_default",
+                        icon: "ic_stat_anipulse",
+                        color: "#10b981",
+                        tag: `wishlist-${workId}`,
+                        ...(wishlistCoverUrl &&
+                        wishlistCoverUrl !== DEFAULT_ICON_URL
+                          ? { imageUrl: wishlistCoverUrl }
+                          : {}),
+                      },
                     },
                     webpush: {
                       headers: { Urgency: "high", TTL: "86400" },

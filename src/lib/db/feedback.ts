@@ -21,6 +21,7 @@ import {
   ReviewListItem,
 } from "@/types/database";
 import { getUserProfile } from "@/lib/db/users";
+import { apiUrl } from "@/lib/platform";
 
 export function getReviewItemTargetEpisode(item: ReviewListItem): number {
   if (
@@ -297,7 +298,7 @@ async function notifyOtherUsersAboutReview(params: {
     console.warn("Could not create in-app notifications for review:", e);
   }
 
-  fetch("/api/notify", {
+  fetch(apiUrl("/api/notify"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({

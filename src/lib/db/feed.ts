@@ -20,6 +20,7 @@ import {
   InAppNotification,
 } from "@/types/database";
 import { getUserProfile } from "@/lib/db/users";
+import { apiUrl } from "@/lib/platform";
 
 export async function createActivity(
   user_id: string,
@@ -50,7 +51,7 @@ export async function createActivity(
   await setDoc(newDocRef, newActivity);
 
   if (action_type === "MANUAL_POST") {
-    fetch("/api/notify", {
+    fetch(apiUrl("/api/notify"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -110,7 +111,7 @@ export async function createActivity(
       console.warn("Could not create in-app notifications for rating:", e);
     }
 
-    fetch("/api/notify", {
+    fetch(apiUrl("/api/notify"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -157,7 +158,7 @@ export async function deleteActivity(
   const uid = userId || auth?.currentUser?.uid;
   if (!uid) throw new Error("Nicht eingeloggt");
 
-  const res = await fetch("/api/feed/delete", {
+  const res = await fetch(apiUrl("/api/feed/delete"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ activityId, userId: uid }),
@@ -280,7 +281,7 @@ export async function addActivityComment(
               )
             );
 
-            fetch("/api/notify", {
+            fetch(apiUrl("/api/notify"), {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -308,7 +309,7 @@ export async function addActivityComment(
           )
         );
 
-        fetch("/api/notify", {
+        fetch(apiUrl("/api/notify"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -414,7 +415,7 @@ async function callDismissApi(
     const currentUser = auth?.currentUser;
     if (!currentUser) return false;
     const token = await currentUser.getIdToken();
-    const res = await fetch("/api/notifications/dismiss", {
+    const res = await fetch(apiUrl("/api/notifications/dismiss"), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

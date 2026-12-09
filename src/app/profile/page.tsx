@@ -11,6 +11,8 @@ import {
   ChevronUp,
   Palette,
   Check,
+  Smartphone,
+  RefreshCw,
 } from "lucide-react";
 import { auth } from "@/lib/firebase";
 import { signOut, onAuthStateChanged, User } from "firebase/auth";
@@ -30,6 +32,11 @@ import { ProfileStats } from "@/components/ui/ProfileStats";
 import { UserProfile, UserWork } from "@/types/database";
 import { AniListMedia, getAniListTitle } from "@/types/anilist";
 import { toast } from "@/lib/ui-feedback";
+import { useIsNativeApp, workHref, apiUrl } from "@/lib/platform";
+import {
+  checkOtaUpdate,
+  getInstalledOtaInfo,
+} from "@/lib/nativeBridge";
 
 interface FavoriteWorkDetails extends AniListMedia {
   userScore?: number;
@@ -55,7 +62,7 @@ function FavoriteItem({
 
       {workDetails ? (
         <Link
-          href={`/work/${id}`}
+          href={workHref(id)}
           className="absolute inset-0 block h-full w-full group"
         >
           {cover ? (
@@ -91,6 +98,15 @@ export default function ProfilePage() {
   const [isPushEnabled, setIsPushEnabled] = useState(false);
   const [showPushSection, setShowPushSection] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const nativeApp = useIsNativeApp();
+  const [otaInfo, setOtaInfo] = useState<{
+    appVersion: string;
+    bundleVersion: string;
+    nativeVersion: string;
+  } | null>(null);
+  const [otaChecking, setOtaChecking] = useState(false);
+  const [otaStatusText, setOtaStatusText] = useState<string | null>(null);
+  const [otaStatusError, setOtaStatusError] = useState(false);
 
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [editUsername, setEditUsername] = useState("");
@@ -108,6 +124,12 @@ export default function ProfilePage() {
     Record<string, AniListMedia>
   >({});
   const [onlyMalOpen, setOnlyMalOpen] = useState(false);
+
+  useEffect(() => {
+    if (nativeApp) {
+      getInstalledOtaInfo().then(setOtaInfo).catch(() => {});
+    }
+  }, [nativeApp]);
 
   useEffect(() => {
     if (!auth) return;
@@ -183,6 +205,7 @@ export default function ProfilePage() {
         setIsPushEnabled(true);
         toast.success("Push-Benachrichtigungen erfolgreich repariert!");
       } else if (
+        !nativeApp &&
         typeof Notification !== "undefined" &&
         Notification.permission === "denied"
       ) {
@@ -191,12 +214,16 @@ export default function ProfilePage() {
         );
       } else {
         toast.error(
-          "Fehler beim Reparieren der Push-Benachrichtigungen. Bitte prüfe die Browser-Berechtigungen."
+          "Fehler beim Reparieren der Push-Benachrichtigungen. Bitte prüfe die Berechtigungen."
         );
       }
     } catch (e) {
       console.error(e);
-      toast.error("Fehler beim Reparieren der Push-Benachrichtigungen.");
+      toast.error(
+        e instanceof Error
+          ? e.message
+          : "Fehler beim Reparieren der Push-Benachrichtigungen."
+      );
     } finally {
       setIsSaving(false);
     }
@@ -211,6 +238,7 @@ export default function ProfilePage() {
         setIsPushEnabled(true);
         toast.success("Push-Benachrichtigungen aktiviert!");
       } else if (
+        !nativeApp &&
         typeof Notification !== "undefined" &&
         Notification.permission === "denied"
       ) {
@@ -229,6 +257,35 @@ export default function ProfilePage() {
       );
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleManualOtaCheck = async () => {
+    if (!nativeApp || otaChecking) return;
+    setOtaChecking(true);
+    setOtaStatusText(null);
+    setOtaStatusError(false);
+    try {
+      const res = await checkOtaUpdate({ silent: false });
+      setOtaStatusText(res.message);
+      if (res.status === "error") {
+        setOtaStatusError(true);
+        toast.error(res.message);
+      } else if (res.status === "updated") {
+        toast.success(res.message);
+      } else {
+        toast.info(res.message);
+      }
+      const latestInfo = await getInstalledOtaInfo().catch(() => null);
+      if (latestInfo) setOtaInfo(latestInfo);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Update-Prüfung fehlgeschlagen.";
+      setOtaStatusText(msg);
+      setOtaStatusError(true);
+      toast.error(msg);
+    } finally {
+      setOtaChecking(false);
     }
   };
 
@@ -634,7 +691,7 @@ export default function ProfilePage() {
                         let totalSent = 0;
                         for (let i = 0; i < testScenarios.length; i++) {
                           const item = testScenarios[i];
-                          const res = await fetch("/api/notify", {
+                          const res = await fetch(apiUrl("/api/notify"), {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
@@ -706,7 +763,8 @@ export default function ProfilePage() {
                 </p>
               )}
 
-              {typeof window !== "undefined" &&
+              {!nativeApp &&
+                typeof window !== "undefined" &&
                 typeof Notification !== "undefined" &&
                 Notification.permission !== "granted" &&
                 isPushEnabled && (
@@ -855,6 +913,48 @@ export default function ProfilePage() {
         </section>
       )}
 
+      {nativeApp && (
+        <section className="bg-surface-elevated border border-gray-800 rounded-2xl p-4 shadow-lg">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Smartphone size={18} className="text-accent-text shrink-0" />
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-white">
+                  Android-App &amp; Updates
+                </h3>
+                <p className="text-[11px] text-gray-400 truncate mt-0.5">
+                  Version {otaInfo?.appVersion || "2.0.1"} · Bundle:{" "}
+                  {otaInfo?.bundleVersion || "builtin"}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleManualOtaCheck}
+              disabled={otaChecking}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-accent-soft hover:bg-accent-soft-hover border border-accent-border px-3 py-2 text-xs font-bold text-accent-light transition disabled:opacity-50 shrink-0"
+            >
+              <RefreshCw
+                size={14}
+                className={otaChecking ? "animate-spin" : ""}
+              />
+              {otaChecking ? "Prüft..." : "Nach Updates suchen"}
+            </button>
+          </div>
+          {otaStatusText && (
+            <p
+              className={`mt-2.5 text-xs rounded-xl px-3 py-2 border ${
+                otaStatusError
+                  ? "bg-rose-500/10 border-rose-500/30 text-rose-200"
+                  : "bg-surface-inset border-gray-800 text-gray-300"
+              }`}
+            >
+              {otaStatusText}
+            </p>
+          )}
+        </section>
+      )}
+
       {user && (
         <section>
           <h3 className="mb-1.5 text-lg font-bold flex items-center gap-2">
@@ -928,7 +1028,7 @@ export default function ProfilePage() {
                     className="flex items-center gap-3 rounded-xl border border-gray-800/90 bg-surface-inset p-2.5 hover:border-gray-700 transition-colors"
                   >
                     <Link
-                      href={`/work/${w.work_id}`}
+                      href={workHref(w.work_id)}
                       className="w-10 h-14 rounded-md overflow-hidden bg-gray-800 shrink-0 block"
                     >
                       {cover ? (
@@ -942,7 +1042,7 @@ export default function ProfilePage() {
 
                     <div className="flex-1 min-w-0">
                       <Link
-                        href={`/work/${w.work_id}`}
+                        href={workHref(w.work_id)}
                         className="text-sm font-semibold text-white hover:text-accent-light transition-colors line-clamp-1 block"
                       >
                         {title}
