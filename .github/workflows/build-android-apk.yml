@@ -8,13 +8,6 @@ on:
       - "android/**"
       - "capacitor.config.json"
       - ".github/workflows/build-android-apk.yml"
-  pull_request:
-    branches:
-      - main
-    paths:
-      - "android/**"
-      - "capacitor.config.json"
-      - ".github/workflows/build-android-apk.yml"
   workflow_dispatch:
 
 permissions:
