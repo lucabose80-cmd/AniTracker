@@ -1,9 +1,11 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Home, Calendar, Library, Search, User } from "lucide-react";
 import { useAppStore } from "@/lib/store";
+import { useIsNativeApp } from "@/lib/platform";
 
 const navItems = [
   { name: "Home", href: "/", icon: Home },
@@ -13,8 +15,76 @@ const navItems = [
   { name: "Profil", href: "/profile", icon: User },
 ];
 
+const NON_KEYBOARD_INPUT_TYPES = new Set([
+  "checkbox",
+  "radio",
+  "button",
+  "submit",
+  "reset",
+  "file",
+  "range",
+  "color",
+  "image",
+  "hidden",
+]);
+
+function isTextInputElement(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.isContentEditable) return true;
+  if (el.tagName === "TEXTAREA" || el.tagName === "SELECT") return true;
+  if (el.tagName === "INPUT") {
+    const inputType = ((el as HTMLInputElement).type || "text").toLowerCase();
+    return !NON_KEYBOARD_INPUT_TYPES.has(inputType);
+  }
+  return false;
+}
+
 export function BottomNav() {
   const pathname = usePathname();
+  const nativeApp = useIsNativeApp();
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+
+  useEffect(() => {
+    if (!nativeApp) return;
+
+    let blurTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const handleFocusIn = (event: FocusEvent) => {
+      if (isTextInputElement(event.target)) {
+        if (blurTimer) {
+          clearTimeout(blurTimer);
+          blurTimer = null;
+        }
+        setKeyboardOpen(true);
+      }
+    };
+
+    const handleFocusOut = () => {
+      if (blurTimer) {
+        clearTimeout(blurTimer);
+      }
+      blurTimer = setTimeout(() => {
+        if (!isTextInputElement(document.activeElement)) {
+          setKeyboardOpen(false);
+        }
+      }, 120);
+    };
+
+    document.addEventListener("focusin", handleFocusIn);
+    document.addEventListener("focusout", handleFocusOut);
+
+    return () => {
+      if (blurTimer) {
+        clearTimeout(blurTimer);
+      }
+      document.removeEventListener("focusin", handleFocusIn);
+      document.removeEventListener("focusout", handleFocusOut);
+    };
+  }, [nativeApp]);
+
+  if (nativeApp && keyboardOpen) {
+    return null;
+  }
 
   return (
     <nav className="fixed bottom-0 left-0 z-50 w-full border-t border-gray-800 bg-app/95 pb-safe pt-2 backdrop-blur-md px-2">

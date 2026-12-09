@@ -37,6 +37,7 @@ import {
   checkOtaUpdate,
   getInstalledOtaInfo,
 } from "@/lib/nativeBridge";
+import { AccountPasswordPanel } from "@/components/ui/AccountPasswordPanel";
 
 interface FavoriteWorkDetails extends AniListMedia {
   userScore?: number;
@@ -462,13 +463,19 @@ export default function ProfilePage() {
         </div>
 
         {user ? (
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="mt-4 flex items-center gap-2 rounded-lg border border-red-900/50 bg-red-900/20 px-4 py-2 text-sm font-semibold text-red-400 transition hover:bg-red-900/40"
-          >
-            <LogOut size={16} /> Abmelden
-          </button>
+          <>
+            <AccountPasswordPanel
+              user={user}
+              allowGoogleReauth={!nativeApp}
+            />
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="mt-2 flex items-center gap-2 rounded-lg border border-red-900/50 bg-red-900/20 px-4 py-2 text-sm font-semibold text-red-400 transition hover:bg-red-900/40"
+            >
+              <LogOut size={16} /> Abmelden
+            </button>
+          </>
         ) : (
           <Link
             href="/login"

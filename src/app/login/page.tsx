@@ -7,9 +7,10 @@ import {
   createUserWithEmailAndPassword,
   GoogleAuthProvider,
   signInWithPopup,
+  sendPasswordResetEmail,
 } from "firebase/auth";
 import { useRouter } from "next/navigation";
-import { Loader2, LogIn, UserPlus } from "lucide-react";
+import { Eye, EyeOff, Loader2, LogIn, UserPlus } from "lucide-react";
 import { createUserProfile } from "@/lib/db/users";
 import { useIsNativeApp } from "@/lib/platform";
 
@@ -46,7 +47,9 @@ export default function LoginPage() {
   const [isLogin, setIsLogin] = useState(true);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [resetMessage, setResetMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const nativeApp = useIsNativeApp();
   const router = useRouter();
@@ -55,6 +58,7 @@ export default function LoginPage() {
     e.preventDefault();
     if (isSubmitting) return;
     setError(null);
+    setResetMessage(null);
     if (!auth) {
       setError("Firebase ist nicht konfiguriert.");
       return;
@@ -94,9 +98,41 @@ export default function LoginPage() {
     }
   };
 
+  const handlePasswordReset = async () => {
+    if (isSubmitting) return;
+    setError(null);
+    setResetMessage(null);
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      setError("Bitte gib zuerst deine E-Mail-Adresse ein.");
+      return;
+    }
+    if (!auth) {
+      setError("Firebase ist nicht konfiguriert.");
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      await sendPasswordResetEmail(auth, trimmedEmail);
+      setResetMessage(
+        `Reset-Link an ${trimmedEmail} gesendet (prüfe ggf. auch den Spam-Ordner).`
+      );
+    } catch (err) {
+      setError(
+        mapFirebaseAuthError(
+          err,
+          "Passwort-Reset fehlgeschlagen. Bitte prüfe die E-Mail-Adresse."
+        )
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const handleGoogleAuth = async () => {
     if (isSubmitting) return;
     setError(null);
+    setResetMessage(null);
     if (!auth) {
       setError("Firebase ist nicht konfiguriert.");
       return;
@@ -128,7 +164,7 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="flex min-h-[calc(100vh-8rem)] items-center justify-center px-4">
+    <div className="flex min-h-[calc(100dvh-10rem)] items-start sm:items-center justify-center px-4 pt-6 pb-8">
       <div className="w-full max-w-sm rounded-2xl border border-gray-800 bg-surface-elevated p-6 shadow-xl">
         <h2 className="mb-6 text-center text-2xl font-bold text-white">
           {isLogin ? "Willkommen zurück" : "Account erstellen"}
@@ -140,6 +176,12 @@ export default function LoginPage() {
           </div>
         )}
 
+        {resetMessage && (
+          <div className="mb-4 rounded-lg bg-emerald-900/40 border border-emerald-500/35 p-3 text-sm text-emerald-200">
+            {resetMessage}
+          </div>
+        )}
+
         <form onSubmit={handleEmailAuth} className="flex flex-col gap-4">
           <div>
             <label className="mb-1 block text-sm font-medium text-gray-400">
@@ -147,6 +189,8 @@ export default function LoginPage() {
             </label>
             <input
               type="email"
+              name="email"
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
@@ -157,18 +201,44 @@ export default function LoginPage() {
           </div>
 
           <div>
-            <label className="mb-1 block text-sm font-medium text-gray-400">
-              Passwort
-            </label>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              disabled={isSubmitting}
-              className="w-full rounded-lg border border-gray-700 bg-app p-3 text-white focus:border-accent-border-strong focus:outline-none disabled:opacity-50"
-              placeholder="••••••••"
-            />
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label className="block text-sm font-medium text-gray-400">
+                Passwort
+              </label>
+              {isLogin && (
+                <button
+                  type="button"
+                  onClick={handlePasswordReset}
+                  disabled={isSubmitting}
+                  className="text-xs font-medium text-accent-text hover:underline disabled:opacity-50"
+                >
+                  Passwort vergessen?
+                </button>
+              )}
+            </div>
+            <div className="relative">
+              <input
+                type={showPassword ? "text" : "password"}
+                name="password"
+                autoComplete={isLogin ? "current-password" : "new-password"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+                disabled={isSubmitting}
+                className="w-full rounded-lg border border-gray-700 bg-app p-3 pr-11 text-white focus:border-accent-border-strong focus:outline-none disabled:opacity-50"
+                placeholder="••••••••"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={
+                  showPassword ? "Passwort verbergen" : "Passwort anzeigen"
+                }
+                className="absolute inset-y-0 right-0 flex items-center px-3 text-gray-400 hover:text-white transition"
+              >
+                {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
+            </div>
           </div>
 
           <button

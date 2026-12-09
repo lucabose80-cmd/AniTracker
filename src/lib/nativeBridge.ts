@@ -137,6 +137,13 @@ export async function checkOtaUpdate(options?: {
         cache: "no-store",
       });
       if (!res.ok) {
+        if (res.status === 404) {
+          return {
+            status: "error",
+            message:
+              "Noch kein OTA-Update auf dem Live-Server (erst aktiv, sobald PR #1 auf main gemergt ist).",
+          };
+        }
         throw new Error(`Manifest-Abruf fehlgeschlagen (HTTP ${res.status})`);
       }
 

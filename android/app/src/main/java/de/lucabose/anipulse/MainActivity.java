@@ -46,9 +46,7 @@ public class MainActivity extends BridgeActivity {
                 Insets sysBars = windowInsets.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
                 );
-                Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
-                int bottomPadding = Math.max(sysBars.bottom, ime.bottom);
-                view.setPadding(sysBars.left, sysBars.top, sysBars.right, bottomPadding);
+                view.setPadding(sysBars.left, sysBars.top, sysBars.right, sysBars.bottom);
                 return windowInsets;
             });
             ViewCompat.requestApplyInsets(contentView);
