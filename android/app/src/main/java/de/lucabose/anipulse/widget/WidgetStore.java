@@ -1,0 +1,280 @@
+package de.lucabose.anipulse.widget;
+
+import android.app.PendingIntent;
+import android.appwidget.AppWidgetManager;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.Uri;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import de.lucabose.anipulse.MainActivity;
+import de.lucabose.anipulse.R;
+
+public final class WidgetStore {
+    private static final Object LOCK = new Object();
+
+    private WidgetStore() {}
+
+    private static SharedPreferences prefs(Context context) {
+        return context
+            .getApplicationContext()
+            .getSharedPreferences(WidgetConstants.PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    public static void saveSnapshot(Context context, String payloadJson) {
+        if (context == null || payloadJson == null || payloadJson.trim().isEmpty()) {
+            return;
+        }
+        synchronized (LOCK) {
+            prefs(context)
+                .edit()
+                .putString(WidgetConstants.KEY_PAYLOAD_JSON, payloadJson)
+                .commit();
+        }
+    }
+
+    public static void clearSnapshot(Context context) {
+        if (context == null) return;
+        synchronized (LOCK) {
+            prefs(context)
+                .edit()
+                .remove(WidgetConstants.KEY_PAYLOAD_JSON)
+                .remove(WidgetConstants.KEY_PENDING_INCREMENTS_JSON)
+                .commit();
+        }
+    }
+
+    public static JSONObject loadSnapshot(Context context) {
+        if (context == null) return new JSONObject();
+        synchronized (LOCK) {
+            String raw = prefs(context).getString(WidgetConstants.KEY_PAYLOAD_JSON, null);
+            if (raw == null || raw.isEmpty()) {
+                return new JSONObject();
+            }
+            try {
+                return new JSONObject(raw);
+            } catch (JSONException ex) {
+                return new JSONObject();
+            }
+        }
+    }
+
+    public static boolean isBlueAccent(JSONObject snapshot) {
+        return WidgetConstants.ACCENT_BLUE.equalsIgnoreCase(
+            snapshot != null ? snapshot.optString("accentTheme", WidgetConstants.ACCENT_EMERALD) : WidgetConstants.ACCENT_EMERALD
+        );
+    }
+
+    public static int getAccentTextColor(JSONObject snapshot) {
+        return isBlueAccent(snapshot)
+            ? WidgetConstants.COLOR_BLUE_TEXT
+            : WidgetConstants.COLOR_EMERALD_TEXT;
+    }
+
+    public static int getAccentLightColor(JSONObject snapshot) {
+        return isBlueAccent(snapshot)
+            ? WidgetConstants.COLOR_BLUE_LIGHT
+            : WidgetConstants.COLOR_EMERALD_LIGHT;
+    }
+
+    public static int getAccentPillDrawable(JSONObject snapshot) {
+        return isBlueAccent(snapshot)
+            ? R.drawable.widget_pill_blue
+            : R.drawable.widget_pill_emerald;
+    }
+
+    public static int getAccentButtonDrawable(JSONObject snapshot) {
+        return isBlueAccent(snapshot)
+            ? R.drawable.widget_btn_blue
+            : R.drawable.widget_btn_emerald;
+    }
+
+    /**
+     * Optimistically increments currentEpisode for a work in the cached widget snapshot
+     * and enqueues the targetEpisode so the Capacitor WebView persists it to Firestore/Outbox.
+     */
+    public static boolean incrementCatchupWork(Context context, String workId) {
+        if (context == null || workId == null || workId.trim().isEmpty()) {
+            return false;
+        }
+        synchronized (LOCK) {
+            SharedPreferences sp = prefs(context);
+            String raw = sp.getString(WidgetConstants.KEY_PAYLOAD_JSON, null);
+            if (raw == null || raw.isEmpty()) {
+                return false;
+            }
+            try {
+                JSONObject snapshot = new JSONObject(raw);
+                JSONArray catchup = snapshot.optJSONArray("catchup");
+                if (catchup == null) {
+                    return false;
+                }
+
+                String userId = snapshot.optString("userId", "");
+                int targetEpisode = -1;
+                int deltaOpen = 0;
+
+                for (int i = 0; i < catchup.length(); i++) {
+                    JSONObject item = catchup.optJSONObject(i);
+                    if (item == null || !workId.equals(item.optString("workId", ""))) {
+                        continue;
+                    }
+                    int currentEp = item.optInt("currentEpisode", 0);
+                    int maxAllowed = item.optInt("maxAllowedProgress", -1);
+                    int availableEps = item.optInt("availableEpisodes", 0);
+                    int behind = item.optInt("behindCount", 0);
+
+                    int nextEp = currentEp + 1;
+                    if (maxAllowed > 0 && nextEp > maxAllowed) {
+                        return false;
+                    }
+
+                    targetEpisode = nextEp;
+                    item.put("currentEpisode", nextEp);
+                    if (availableEps > 0) {
+                        int newBehind = Math.max(0, availableEps - nextEp);
+                        deltaOpen = Math.max(0, behind - newBehind);
+                        item.put("behindCount", newBehind);
+                    } else if (behind > 0) {
+                        deltaOpen = 1;
+                        item.put("behindCount", behind - 1);
+                    }
+                    break;
+                }
+
+                if (targetEpisode < 0) {
+                    return false;
+                }
+
+                // Keep releases snapshot aligned too
+                JSONArray releases = snapshot.optJSONArray("releases");
+                if (releases != null) {
+                    for (int i = 0; i < releases.length(); i++) {
+                        JSONObject rel = releases.optJSONObject(i);
+                        if (rel != null && workId.equals(rel.optString("workId", ""))) {
+                            rel.put("currentEpisode", targetEpisode);
+                        }
+                    }
+                }
+
+                if (deltaOpen > 0) {
+                    JSONObject stats = snapshot.optJSONObject("stats");
+                    if (stats != null) {
+                        int openEps = stats.optInt("openEpisodes", 0);
+                        stats.put("openEpisodes", Math.max(0, openEps - deltaOpen));
+                    }
+                }
+
+                // Queue pending increment (coalesced by workId)
+                JSONArray pending = new JSONArray();
+                String rawPending = sp.getString(WidgetConstants.KEY_PENDING_INCREMENTS_JSON, null);
+                if (rawPending != null && !rawPending.isEmpty()) {
+                    try {
+                        pending = new JSONArray(rawPending);
+                    } catch (JSONException ignored) {
+                        pending = new JSONArray();
+                    }
+                }
+
+                JSONArray nextPending = new JSONArray();
+                for (int i = 0; i < pending.length(); i++) {
+                    JSONObject entry = pending.optJSONObject(i);
+                    if (entry != null && !workId.equals(entry.optString("workId", ""))) {
+                        nextPending.put(entry);
+                    }
+                }
+                JSONObject newEntry = new JSONObject();
+                newEntry.put("workId", workId);
+                newEntry.put("userId", userId);
+                newEntry.put("targetEpisode", targetEpisode);
+                newEntry.put("updatedAtMs", System.currentTimeMillis());
+                nextPending.put(newEntry);
+
+                sp.edit()
+                    .putString(WidgetConstants.KEY_PAYLOAD_JSON, snapshot.toString())
+                    .putString(WidgetConstants.KEY_PENDING_INCREMENTS_JSON, nextPending.toString())
+                    .commit();
+                return true;
+            } catch (JSONException ex) {
+                return false;
+            }
+        }
+    }
+
+    public static JSONArray consumePendingIncrements(Context context) {
+        if (context == null) return new JSONArray();
+        synchronized (LOCK) {
+            SharedPreferences sp = prefs(context);
+            String raw = sp.getString(WidgetConstants.KEY_PENDING_INCREMENTS_JSON, null);
+            if (raw == null || raw.isEmpty()) {
+                return new JSONArray();
+            }
+            sp.edit().remove(WidgetConstants.KEY_PENDING_INCREMENTS_JSON).commit();
+            try {
+                return new JSONArray(raw);
+            } catch (JSONException ex) {
+                return new JSONArray();
+            }
+        }
+    }
+
+    public static Intent buildOpenAppIntent(Context context, String route) {
+        String safeRoute = (route != null && !route.trim().isEmpty()) ? route.trim() : "/";
+        Intent intent = new Intent(context.getApplicationContext(), MainActivity.class);
+        intent.setAction("de.lucabose.anipulse.OPEN_ROUTE");
+        intent.setData(Uri.parse("anipulse://widget?route=" + Uri.encode(safeRoute)));
+        intent.putExtra(WidgetConstants.EXTRA_ROUTE, safeRoute);
+        intent.setFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK |
+            Intent.FLAG_ACTIVITY_SINGLE_TOP |
+            Intent.FLAG_ACTIVITY_CLEAR_TOP
+        );
+        return intent;
+    }
+
+    public static PendingIntent buildOpenAppPendingIntent(
+        Context context,
+        String route,
+        int requestCode
+    ) {
+        Intent intent = buildOpenAppIntent(context, route);
+        return PendingIntent.getActivity(
+            context.getApplicationContext(),
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+    }
+
+    public static void refreshAllWidgets(Context context) {
+        if (context == null) return;
+        Context appCtx = context.getApplicationContext();
+        AppWidgetManager mgr = AppWidgetManager.getInstance(appCtx);
+        if (mgr == null) return;
+
+        int[] releaseIds = mgr.getAppWidgetIds(new ComponentName(appCtx, ReleasesWidgetProvider.class));
+        if (releaseIds != null && releaseIds.length > 0) {
+            ReleasesWidgetProvider.updateAll(appCtx, mgr, releaseIds);
+        }
+
+        int[] reviewIds = mgr.getAppWidgetIds(new ComponentName(appCtx, ReviewsWidgetProvider.class));
+        if (reviewIds != null && reviewIds.length > 0) {
+            ReviewsWidgetProvider.updateAll(appCtx, mgr, reviewIds);
+        }
+
+        int[] catchupIds = mgr.getAppWidgetIds(new ComponentName(appCtx, CatchupWidgetProvider.class));
+        if (catchupIds != null && catchupIds.length > 0) {
+            CatchupWidgetProvider.updateAll(appCtx, mgr, catchupIds);
+        }
+
+        int[] dashboardIds = mgr.getAppWidgetIds(new ComponentName(appCtx, DashboardWidgetProvider.class));
+        if (dashboardIds != null && dashboardIds.length > 0) {
+            DashboardWidgetProvider.updateAll(appCtx, mgr, dashboardIds);
+        }
+    }
+}

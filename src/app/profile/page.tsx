@@ -13,6 +13,8 @@ import {
   Check,
   Smartphone,
   RefreshCw,
+  LayoutGrid,
+  Plus,
 } from "lucide-react";
 import { auth } from "@/lib/firebase";
 import { signOut, onAuthStateChanged, User } from "firebase/auth";
@@ -55,6 +57,13 @@ import {
   setLocalReleaseNotifsEnabled,
   type NativeReleaseNotificationStatus,
 } from "@/lib/nativeReleaseNotifications";
+import {
+  getNativeWidgetStatus,
+  pinNativeWidget,
+  syncNativeWidgetsFromCache,
+  type AniPulseWidgetKind,
+  type AniPulseWidgetStatus,
+} from "@/lib/nativeWidgets";
 import { AccountPasswordPanel } from "@/components/ui/AccountPasswordPanel";
 
 interface FavoriteWorkDetails extends AniListMedia {
@@ -135,6 +144,10 @@ export default function ProfilePage() {
   const [deviceTzInfo, setDeviceTzInfo] = useState<DeviceTimezoneInfo | null>(
     null
   );
+  const [widgetStatus, setWidgetStatus] = useState<AniPulseWidgetStatus | null>(
+    null
+  );
+  const [widgetSyncBusy, setWidgetSyncBusy] = useState(false);
 
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [editUsername, setEditUsername] = useState("");
@@ -159,6 +172,7 @@ export default function ProfilePage() {
     getNativeReleaseNotificationStatus()
       .then(setLocalNotifStatus)
       .catch(() => {});
+    getNativeWidgetStatus().then(setWidgetStatus).catch(() => {});
     const timer = window.setTimeout(() => {
       setDeviceTzInfo(getDeviceTimezoneInfo());
     }, 0);
@@ -465,6 +479,55 @@ export default function ProfilePage() {
       );
     } finally {
       setLocalNotifBusy(false);
+    }
+  };
+
+  const handleSyncWidgets = async () => {
+    if (!nativeApp || widgetSyncBusy) return;
+    setWidgetSyncBusy(true);
+    try {
+      const ok = await syncNativeWidgetsFromCache(user?.uid ?? null);
+      const latest = await getNativeWidgetStatus().catch(() => null);
+      if (latest) setWidgetStatus(latest);
+      if (ok) {
+        toast.success("Home-Screen Widgets wurden aktualisiert.");
+      } else {
+        toast.info("Widget-Daten werden beim nächsten Laden synchronisiert.");
+      }
+    } catch {
+      toast.error("Widgets konnten nicht aktualisiert werden.");
+    } finally {
+      setWidgetSyncBusy(false);
+    }
+  };
+
+  const handlePinWidget = async (
+    kind: AniPulseWidgetKind,
+    label: string
+  ) => {
+    if (!nativeApp || widgetSyncBusy) return;
+    setWidgetSyncBusy(true);
+    try {
+      await syncNativeWidgetsFromCache(user?.uid ?? null);
+      const res = await pinNativeWidget(kind);
+      if (!res.supported || !res.requested) {
+        toast.info(
+          `Dein Launcher blockiert direktes Anheften — füge „${label}“ über langes Tippen auf den Startbildschirm → Widgets hinzu.`
+        );
+      } else {
+        toast.success(
+          `System-Dialog zum Hinzufügen von „${label}“ geöffnet.`
+        );
+      }
+      window.setTimeout(() => {
+        getNativeWidgetStatus().then(setWidgetStatus).catch(() => {});
+      }, 1500);
+    } catch {
+      toast.info(
+        `Füge „${label}“ über langes Tippen auf den Startbildschirm → Widgets hinzu.`
+      );
+    } finally {
+      setWidgetSyncBusy(false);
     }
   };
 
@@ -1266,6 +1329,92 @@ export default function ProfilePage() {
                 <Bell size={12} />
                 Test in 5 Sek. (Offline)
               </button>
+            </div>
+          </div>
+
+          <div className="mt-3 pt-3 border-t border-gray-800/80 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <LayoutGrid size={13} className="text-accent-text shrink-0" />
+                  <span>Home-Screen Widgets</span>
+                </div>
+                <p className="text-[11px] text-gray-400 mt-0.5 leading-snug">
+                  4 Widgets für deinen Android-Startbildschirm (
+                  {widgetStatus?.total ?? 0} aktiv).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleSyncWidgets}
+                disabled={widgetSyncBusy}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-surface-inset hover:bg-gray-800 px-2.5 py-1.5 text-[11px] font-semibold text-gray-200 transition disabled:opacity-50 shrink-0"
+              >
+                <RefreshCw
+                  size={12}
+                  className={widgetSyncBusy ? "animate-spin" : ""}
+                />
+                Aktualisieren
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {(
+                [
+                  {
+                    kind: "releases" as const,
+                    label: "Releases",
+                    desc: "Kommende Folgen & Kapitel mit Countdown",
+                    count: widgetStatus?.releases ?? 0,
+                  },
+                  {
+                    kind: "reviews" as const,
+                    label: "Reviews",
+                    desc: "Neueste Community-Reviews & Scores",
+                    count: widgetStatus?.reviews ?? 0,
+                  },
+                  {
+                    kind: "catchup" as const,
+                    label: "Offene Folgen (+1)",
+                    desc: "Direkt vom Startbildschirm abhaken",
+                    count: widgetStatus?.catchup ?? 0,
+                  },
+                  {
+                    kind: "dashboard" as const,
+                    label: "Cockpit",
+                    desc: "Nächster Release, Zahlen & Schnellzugriffe",
+                    count: widgetStatus?.dashboard ?? 0,
+                  },
+                ] as const
+              ).map((item) => (
+                <div
+                  key={item.kind}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-gray-800 bg-surface-inset px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white flex items-center gap-1.5">
+                      <span className="truncate">{item.label}</span>
+                      {item.count > 0 && (
+                        <span className="rounded-full bg-accent-soft border border-accent-border px-1.5 py-0.2 text-[10px] font-bold text-accent-light tabular-nums">
+                          {item.count}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[10px] text-gray-400 truncate">
+                      {item.desc}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handlePinWidget(item.kind, item.label)}
+                    disabled={widgetSyncBusy}
+                    className="inline-flex items-center gap-1 rounded-lg border border-accent-border bg-accent-soft hover:bg-accent-soft-hover px-2.5 py-1 text-[11px] font-semibold text-accent-light transition disabled:opacity-50 shrink-0"
+                  >
+                    <Plus size={12} />
+                    Hinzufügen
+                  </button>
+                </div>
+              ))}
             </div>
           </div>
         </section>

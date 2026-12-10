@@ -6,7 +6,7 @@ import { Download, X } from "lucide-react";
 import { App } from "@capacitor/app";
 import type { PluginListenerHandle } from "@capacitor/core";
 import { auth } from "@/lib/firebase";
-import { isNativeApp } from "@/lib/platform";
+import { isNativeApp, normalizeNativeRoute } from "@/lib/platform";
 import { useAppStore } from "@/lib/store";
 import {
   OTA_READY_EVENT,
@@ -20,6 +20,14 @@ import {
   scheduleNativeReleaseNotificationsDebounced,
   setupNativeLocalNotificationListeners,
 } from "@/lib/nativeReleaseNotifications";
+import { subscribeNativeOfflineChanges } from "@/lib/nativeOffline";
+import {
+  clearNativeWidgets,
+  consumePendingWidgetIncrements,
+  setupNativeWidgetRouteListener,
+  syncNativeWidgetsDebounced,
+  syncNativeWidgetsFromCache,
+} from "@/lib/nativeWidgets";
 
 function getTimezoneSignature(): string {
   try {
@@ -42,15 +50,24 @@ export function NativeAppManager() {
     let cleanupOta: (() => void) | null = null;
     let lastTzSignature = getTimezoneSignature();
 
-    const checkTimezoneChange = () => {
+    const handleResumeSync = () => {
       const nextSignature = getTimezoneSignature();
+      const uid = auth?.currentUser?.uid;
       if (nextSignature !== lastTzSignature) {
         lastTzSignature = nextSignature;
         useAppStore.getState().triggerReload();
-        const uid = auth?.currentUser?.uid;
         if (uid) {
           scheduleNativeReleaseNotificationsDebounced(uid);
         }
+      }
+      if (uid) {
+        consumePendingWidgetIncrements(uid)
+          .then((applied) => {
+            if (!applied) {
+              syncNativeWidgetsDebounced(uid);
+            }
+          })
+          .catch(() => {});
       }
     };
 
@@ -82,10 +99,43 @@ export function NativeAppManager() {
       router.push(route);
     });
 
+    const cleanupWidgetRoutes = setupNativeWidgetRouteListener((route) => {
+      router.push(normalizeNativeRoute(route));
+    });
+
     const cleanupLifecycle = initNativeLifecycle();
 
+    const unsubscribeOffline = subscribeNativeOfflineChanges(() => {
+      syncNativeWidgetsDebounced(auth?.currentUser?.uid ?? null);
+    });
+
+    let prevAccentTheme = useAppStore.getState().accentTheme;
+    let prevReloadTrigger = useAppStore.getState().reloadTrigger;
+    const unsubscribeStore = useAppStore.subscribe((state) => {
+      if (
+        state.accentTheme !== prevAccentTheme ||
+        state.reloadTrigger !== prevReloadTrigger
+      ) {
+        prevAccentTheme = state.accentTheme;
+        prevReloadTrigger = state.reloadTrigger;
+        syncNativeWidgetsDebounced(auth?.currentUser?.uid ?? null);
+      }
+    });
+
+    const unsubscribeAuth = auth
+      ? auth.onAuthStateChanged((currentUser) => {
+          if (currentUser) {
+            consumePendingWidgetIncrements(currentUser.uid)
+              .then(() => syncNativeWidgetsFromCache(currentUser.uid))
+              .catch(() => {});
+          } else {
+            clearNativeWidgets().catch(() => {});
+          }
+        })
+      : () => {};
+
     let tzAppHandle: PluginListenerHandle | null = null;
-    App.addListener("resume", checkTimezoneChange)
+    App.addListener("resume", handleResumeSync)
       .then((h) => {
         if (disposed) h.remove().catch(() => {});
         else tzAppHandle = h;
@@ -94,7 +144,7 @@ export function NativeAppManager() {
 
     const onVisibilityChange = () => {
       if (!document.hidden) {
-        checkTimezoneChange();
+        handleResumeSync();
       }
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
@@ -104,9 +154,13 @@ export function NativeAppManager() {
       window.removeEventListener(OTA_READY_EVENT, handleOtaReadyEvent);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       tzAppHandle?.remove().catch(() => {});
+      unsubscribeAuth();
+      unsubscribeStore();
+      unsubscribeOffline();
       cleanupOta?.();
       cleanupPush();
       cleanupLocalNotifs();
+      cleanupWidgetRoutes();
       cleanupLifecycle();
     };
   }, [router]);

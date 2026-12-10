@@ -3,6 +3,7 @@ package de.lucabose.anipulse;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
@@ -21,12 +22,16 @@ import com.getcapacitor.BridgeActivity;
 import java.lang.reflect.Method;
 import java.util.List;
 
+import de.lucabose.anipulse.widget.AniPulseWidgetPlugin;
+import de.lucabose.anipulse.widget.WidgetConstants;
+
 public class MainActivity extends BridgeActivity {
     private static final String NOTIFICATION_CHANNEL_ID = "anipulse_default";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         ensureFirebaseAppInitialized();
+        registerPlugin(AniPulseWidgetPlugin.class);
         super.onCreate(savedInstanceState);
 
         int bgColor = Color.parseColor("#0f1115");
@@ -58,6 +63,23 @@ public class MainActivity extends BridgeActivity {
         }
 
         createDefaultNotificationChannel();
+        handleWidgetIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleWidgetIntent(intent);
+    }
+
+    private void handleWidgetIntent(Intent intent) {
+        if (intent == null) return;
+        String route = intent.getStringExtra(WidgetConstants.EXTRA_ROUTE);
+        if (route != null && !route.trim().isEmpty()) {
+            AniPulseWidgetPlugin.dispatchRoute(route);
+            intent.removeExtra(WidgetConstants.EXTRA_ROUTE);
+        }
     }
 
     /**

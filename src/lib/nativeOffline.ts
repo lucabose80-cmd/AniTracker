@@ -140,6 +140,29 @@ export function getLastNativeReadError(): string | null {
   return lastNativeReadError;
 }
 
+const offlineChangeListeners = new Set<() => void>();
+
+export function subscribeNativeOfflineChanges(
+  listener: () => void
+): () => void {
+  if (!isNativeApp()) return () => {};
+  offlineChangeListeners.add(listener);
+  return () => {
+    offlineChangeListeners.delete(listener);
+  };
+}
+
+function notifyNativeOfflineChanges(): void {
+  if (!isNativeApp() || offlineChangeListeners.size === 0) return;
+  offlineChangeListeners.forEach((listener) => {
+    try {
+      listener();
+    } catch {
+      // ignore subscriber errors
+    }
+  });
+}
+
 function syncPendingCountToStore(): void {
   if (!isNativeApp()) return;
   try {
@@ -308,6 +331,7 @@ function setNativeFsSnapshot(cacheKey: string, data: unknown): void {
       fsMap.set(cacheKey, { data, timestamp: now });
       trimByTimestamp(fsMap, MAX_FS_SNAPSHOTS);
       scheduleFsFlush();
+      notifyNativeOfflineChanges();
     })
     .catch(() => {});
 }
@@ -321,6 +345,8 @@ async function persistOutboxNow(): Promise<void> {
     await set(OUTBOX_KEY, outboxJobs, store);
   } catch {
     // ignore storage errors
+  } finally {
+    notifyNativeOfflineChanges();
   }
 }
 
@@ -364,6 +390,7 @@ export function patchNativeCachedUserWork(
       }
 
       scheduleFsFlush();
+      notifyNativeOfflineChanges();
     })
     .catch(() => {});
 }
@@ -387,6 +414,7 @@ export function patchNativeCachedUserProfile(
           timestamp: now,
         });
         scheduleFsFlush();
+        notifyNativeOfflineChanges();
       }
     })
     .catch(() => {});
@@ -693,6 +721,7 @@ export function setNativeCachedMediaBatch(items: AniListMedia[]): void {
       }
       trimByTimestamp(mediaMap, MAX_PERSISTED_MEDIA);
       scheduleMediaFlush();
+      notifyNativeOfflineChanges();
     })
     .catch(() => {});
 }

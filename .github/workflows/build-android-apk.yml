@@ -18,6 +18,7 @@ on:
       - "src/lib/nativeOffline.ts"
       - "src/lib/nativeOfflineSync.ts"
       - "src/lib/nativeReleaseNotifications.ts"
+      - "src/lib/nativeWidgets.ts"
       - "src/lib/nativeBridge.ts"
   workflow_dispatch:
 

@@ -1,0 +1,30 @@
+package de.lucabose.anipulse.widget;
+
+public final class WidgetConstants {
+    private WidgetConstants() {}
+
+    public static final String PREFS_NAME = "anipulse_widgets_v1";
+    public static final String KEY_PAYLOAD_JSON = "widget_payload_json";
+    public static final String KEY_PENDING_INCREMENTS_JSON = "pending_increments_json";
+
+    public static final String EXTRA_ROUTE = "anipulse_route";
+    public static final String EXTRA_WORK_ID = "anipulse_work_id";
+
+    public static final String ACTION_INCREMENT_WORK =
+        "de.lucabose.anipulse.widget.ACTION_INCREMENT_WORK";
+    public static final String ACTION_REFRESH_WIDGETS =
+        "de.lucabose.anipulse.widget.ACTION_REFRESH_WIDGETS";
+
+    public static final String ACCENT_EMERALD = "emerald";
+    public static final String ACCENT_BLUE = "blue";
+
+    // Colors matching src/app/globals.css
+    public static final int COLOR_EMERALD_TEXT = 0xFF34D399;
+    public static final int COLOR_EMERALD_LIGHT = 0xFF6EE7B7;
+    public static final int COLOR_BLUE_TEXT = 0xFF60A5FA;
+    public static final int COLOR_BLUE_LIGHT = 0xFF93C5FD;
+    public static final int COLOR_AMBER_TEXT = 0xFFFCD34D;
+    public static final int COLOR_ROSE_TEXT = 0xFFFDA4AF;
+    public static final int COLOR_TEXT_MUTED = 0xFF9CA3AF;
+    public static final int COLOR_TEXT_WHITE = 0xFFFFFFFF;
+}
