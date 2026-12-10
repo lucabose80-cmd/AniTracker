@@ -22,7 +22,17 @@ import {
 } from "@/types/database";
 import { getUserProfile } from "@/lib/db/users";
 import { apiUrl } from "@/lib/platform";
-import { assertNativeOnlineWrite, withNativeOfflineRead } from "@/lib/nativeOffline";
+import {
+  assertNativeOnlineWrite,
+  enqueueOfflineReviewList,
+  enqueueOfflineSingleFeedback,
+  getNativeOutboxJobs,
+  getPendingOfflineFeedback,
+  isNativeOffline,
+  isOfflinePendingId,
+  removeNativeOutboxJob,
+  withNativeOfflineRead,
+} from "@/lib/nativeOffline";
 
 export function getReviewItemTargetEpisode(item: ReviewListItem): number {
   if (
@@ -326,7 +336,10 @@ export async function createReviewList(
   title: string,
   items: ReviewListItem[]
 ): Promise<ActivityFeed | null> {
-  assertNativeOnlineWrite("Review speichern");
+  if (isNativeOffline()) {
+    const sanitizedItems = items.map(sanitizeReviewItem);
+    return enqueueOfflineReviewList(userId, title, sanitizedItems);
+  }
   if (!db) return null;
 
   const sanitizedItems = items.map(sanitizeReviewItem);
@@ -542,7 +555,9 @@ export async function addSingleEpisodeFeedback(
   userId: string,
   item: ReviewListItem
 ): Promise<EpisodeFeedback | null> {
-  assertNativeOnlineWrite("Feedback speichern");
+  if (isNativeOffline()) {
+    return enqueueOfflineSingleFeedback(userId, sanitizeReviewItem(item));
+  }
   if (!db) return null;
 
   const feedbackCol = collection(db, "episode_feedback");
@@ -575,6 +590,10 @@ export async function deleteSingleEpisodeFeedback(
   feedbackId: string,
   userId: string
 ): Promise<void> {
+  if (isOfflinePendingId(feedbackId)) {
+    await removeNativeOutboxJob(feedbackId);
+    return;
+  }
   assertNativeOnlineWrite("Feedback löschen");
   if (!db || !feedbackId || !userId) return;
   const fbRef = doc(db, "episode_feedback", feedbackId);
@@ -597,8 +616,9 @@ export async function getAllEpisodeFeedback(
   if (!db) return [];
   const firestore = db;
 
+  let baseItems: EpisodeFeedback[] = [];
   try {
-    return await withNativeOfflineRead(
+    baseItems = await withNativeOfflineRead(
       `fs:all_episode_feedback:${limitCount}`,
       async () => {
         const feedbackCol = collection(firestore, "episode_feedback");
@@ -615,8 +635,16 @@ export async function getAllEpisodeFeedback(
     );
   } catch (err) {
     console.error("Failed to fetch global episode feedback:", err);
-    return [];
+    baseItems = [];
   }
+
+  const pending = await getPendingOfflineFeedback();
+  if (pending.length === 0) return baseItems;
+  const seenIds = new Set(pending.map((p) => p.feedback_id));
+  return [
+    ...pending,
+    ...baseItems.filter((item) => !seenIds.has(item.feedback_id)),
+  ];
 }
 
 export async function getEpisodeFeedbackForWork(
@@ -625,7 +653,7 @@ export async function getEpisodeFeedbackForWork(
   if (!db) return [];
   const firestore = db;
 
-  return withNativeOfflineRead(
+  const baseItems = await withNativeOfflineRead(
     `fs:work_episode_feedback:${workId}`,
     async () => {
       const feedbackCol = collection(firestore, "episode_feedback");
@@ -641,6 +669,14 @@ export async function getEpisodeFeedbackForWork(
     },
     []
   );
+
+  const pending = await getPendingOfflineFeedback(workId);
+  if (pending.length === 0) return baseItems;
+  const seenIds = new Set(pending.map((p) => p.feedback_id));
+  return [
+    ...pending,
+    ...baseItems.filter((item) => !seenIds.has(item.feedback_id)),
+  ].sort(sortFeedbackDesc);
 }
 
 export async function getUserEpisodeRatingsForWork(
@@ -736,6 +772,19 @@ export async function deleteReviewList(
   activityId: string,
   userId: string
 ): Promise<ReviewListItem[]> {
+  if (isOfflinePendingId(activityId)) {
+    const jobs = await getNativeOutboxJobs();
+    const target = jobs.find(
+      (j) =>
+        j.id === activityId &&
+        j.type === "CREATE_REVIEW_LIST" &&
+        j.userId === userId
+    );
+    const items =
+      target && target.type === "CREATE_REVIEW_LIST" ? target.items : [];
+    await removeNativeOutboxJob(activityId);
+    return items;
+  }
   assertNativeOnlineWrite("Review löschen");
   if (!db) return [];
 

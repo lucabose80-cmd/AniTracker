@@ -5,6 +5,8 @@ import { useAppStore, applyAccentThemeToDocument } from "@/lib/store";
 import { auth, db } from "@/lib/firebase";
 import { syncExistingPushToken, setupOnMessage } from "@/lib/fcm";
 import { isNativeApp } from "@/lib/platform";
+import { refreshNativeOutboxCount } from "@/lib/nativeOffline";
+import { syncNativeOfflineOutbox } from "@/lib/nativeOfflineSync";
 import type { User } from "firebase/auth";
 
 export function ServiceWorkerManager() {
@@ -46,16 +48,29 @@ export function ServiceWorkerManager() {
         .catch(console.warn);
     }
 
-    // Online/Offline Detection (Web stays unchanged; native app reloads on offline -> online transition)
+    if (nativeApp) {
+      refreshNativeOutboxCount().catch(() => {});
+    }
+
+    // Online/Offline Detection (Web stays unchanged; native app syncs outbox + reloads on offline -> online)
     let wasOffline = !navigator.onLine;
     const syncNativeNetworkState = (online: boolean, allowReload: boolean) => {
       setIsOnline(online);
       if (!nativeApp) return;
       if (online) {
-        if (wasOffline && allowReload) {
-          useAppStore.getState().triggerReload();
-        }
+        const shouldFallbackReload = wasOffline && allowReload;
         wasOffline = false;
+        syncNativeOfflineOutbox()
+          .then((res) => {
+            if (res.synced === 0 && shouldFallbackReload) {
+              useAppStore.getState().triggerReload();
+            }
+          })
+          .catch(() => {
+            if (shouldFallbackReload) {
+              useAppStore.getState().triggerReload();
+            }
+          });
       } else {
         wasOffline = true;
       }
@@ -176,6 +191,9 @@ export function ServiceWorkerManager() {
           }
           if (!nativeApp || navigator.onLine) {
             syncExistingPushToken(user.uid).catch(console.warn);
+          }
+          if (nativeApp && navigator.onLine) {
+            syncNativeOfflineOutbox().catch(() => {});
           }
 
           const { collection, query, where, onSnapshot } = await import(

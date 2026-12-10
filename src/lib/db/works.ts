@@ -11,7 +11,13 @@ import {
   getDocs,
 } from "firebase/firestore";
 import { UserWork } from "@/types/database";
-import { assertNativeOnlineWrite, withNativeOfflineRead } from "@/lib/nativeOffline";
+import {
+  assertNativeOnlineWrite,
+  enqueueOfflineWorkPatch,
+  isNativeOffline,
+  patchNativeCachedUserWork,
+  withNativeOfflineRead,
+} from "@/lib/nativeOffline";
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
   const result: Record<string, unknown> = {};
@@ -37,7 +43,16 @@ export async function saveUserWork(
   workId: string,
   data: Partial<UserWork>
 ) {
-  assertNativeOnlineWrite("Bibliothek-Änderung");
+  const cleanData = stripUndefined(data as Record<string, unknown>);
+  if (isNativeOffline()) {
+    await enqueueOfflineWorkPatch(
+      userId,
+      workId,
+      cleanData as Partial<UserWork>,
+      "save"
+    );
+    return;
+  }
   if (!db) throw new Error("Firestore ist nicht initialisiert");
 
   const docId = `${userId}_${workId}`;
@@ -45,7 +60,6 @@ export async function saveUserWork(
 
   const docSnap = await getDoc(docRef);
   const now = Date.now();
-  const cleanData = stripUndefined(data as Record<string, unknown>);
 
   if (docSnap.exists()) {
     await updateDoc(docRef, {
@@ -64,6 +78,13 @@ export async function saveUserWork(
       updated_at: now,
     });
   }
+
+  patchNativeCachedUserWork(userId, workId, {
+    ...(cleanData as Partial<UserWork>),
+    user_id: userId,
+    work_id: workId,
+    updated_at: now,
+  });
 }
 
 // Holt die Tracking-Daten eines Users für ein spezifisches Werk
@@ -158,11 +179,20 @@ export async function updateEpisodeProgress(
   workId: string,
   current_episode: number
 ): Promise<void> {
-  assertNativeOnlineWrite("Fortschritt-Änderung");
+  if (isNativeOffline()) {
+    await enqueueOfflineWorkPatch(
+      userId,
+      workId,
+      { current_episode, auto_added: false },
+      "progress"
+    );
+    return;
+  }
   if (!db) return;
   const docId = `${userId}_${workId}`;
   const docRef = doc(db, "user_works", docId);
   const docSnap = await getDoc(docRef);
+  const now = Date.now();
 
   if (docSnap.exists()) {
     await updateDoc(docRef, {
@@ -170,7 +200,7 @@ export async function updateEpisodeProgress(
       work_id: workId,
       current_episode,
       auto_added: false,
-      updated_at: Date.now(),
+      updated_at: now,
     });
   } else {
     // Always supply required user_id, work_id, status & priority_tier so Firestore rules accept creation
@@ -181,9 +211,15 @@ export async function updateEpisodeProgress(
       priority_tier: 3,
       current_episode,
       auto_added: false,
-      updated_at: Date.now(),
+      updated_at: now,
     });
   }
+
+  patchNativeCachedUserWork(userId, workId, {
+    current_episode,
+    auto_added: false,
+    updated_at: now,
+  });
 }
 
 export async function updateUserWorkStatus(
@@ -191,11 +227,20 @@ export async function updateUserWorkStatus(
   workId: string,
   status: UserWork["status"]
 ): Promise<void> {
-  assertNativeOnlineWrite("Status-Änderung");
+  if (isNativeOffline()) {
+    await enqueueOfflineWorkPatch(
+      userId,
+      workId,
+      { status, auto_added: false },
+      "status"
+    );
+    return;
+  }
   if (!db) return;
   const docId = `${userId}_${workId}`;
   const docRef = doc(db, "user_works", docId);
   const docSnap = await getDoc(docRef);
+  const now = Date.now();
 
   if (docSnap.exists()) {
     await updateDoc(docRef, {
@@ -203,7 +248,7 @@ export async function updateUserWorkStatus(
       work_id: workId,
       status,
       auto_added: false,
-      updated_at: Date.now(),
+      updated_at: now,
     });
   } else {
     await setDoc(docRef, {
@@ -213,7 +258,13 @@ export async function updateUserWorkStatus(
       priority_tier: 3,
       current_episode: 0,
       auto_added: false,
-      updated_at: Date.now(),
+      updated_at: now,
     });
   }
+
+  patchNativeCachedUserWork(userId, workId, {
+    status,
+    auto_added: false,
+    updated_at: now,
+  });
 }

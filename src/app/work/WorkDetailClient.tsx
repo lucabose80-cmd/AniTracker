@@ -47,6 +47,7 @@ import {
 import { WorkSettingsModal } from "@/components/ui/WorkSettingsModal";
 import { useAppStore } from "@/lib/store";
 import { confirmAction, toast } from "@/lib/ui-feedback";
+import { isNativeApp } from "@/lib/platform";
 
 const DEFAULT_EVALUATION: UserWork["evaluation"] = {
   plotAndStory: 0,
@@ -394,7 +395,7 @@ export function WorkDetailClient({ workId }: { workId: string }) {
       return;
     }
 
-    if (!useAppStore.getState().isOnline) {
+    if (!useAppStore.getState().isOnline && (!isNativeApp() || !inLibrary)) {
       toast.error("Keine Internetverbindung.");
       return;
     }
@@ -683,7 +684,7 @@ export function WorkDetailClient({ workId }: { workId: string }) {
       return;
     }
 
-    if (!useAppStore.getState().isOnline) {
+    if (!useAppStore.getState().isOnline && !isNativeApp()) {
       toast.error("Keine Internetverbindung.");
       return;
     }

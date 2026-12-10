@@ -23,6 +23,7 @@ import { getUserProfile } from "@/lib/db/users";
 import { apiUrl } from "@/lib/platform";
 import {
   assertNativeOnlineWrite,
+  getPendingOfflineActivities,
   isNativeOffline,
   notifyNativeOfflineReadOnly,
   withNativeOfflineRead,
@@ -142,7 +143,7 @@ export async function getGlobalFeed(
   if (!db) return [];
   const firestore = db;
 
-  return withNativeOfflineRead(
+  const baseFeed = await withNativeOfflineRead(
     `fs:global_feed:${limitCount}`,
     async () => {
       const feedRef = collection(firestore, "activity_feed");
@@ -162,6 +163,17 @@ export async function getGlobalFeed(
     },
     []
   );
+
+  const pending = await getPendingOfflineActivities();
+  if (pending.length === 0) {
+    return baseFeed;
+  }
+
+  const seenIds = new Set(pending.map((p) => p.activity_id));
+  return [
+    ...pending,
+    ...baseFeed.filter((act) => !seenIds.has(act.activity_id)),
+  ];
 }
 
 export async function deleteActivity(

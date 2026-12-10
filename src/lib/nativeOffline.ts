@@ -1,10 +1,23 @@
 import { createStore, get, set, type UseStore } from "idb-keyval";
 import { isNativeApp } from "@/lib/platform";
+import { useAppStore } from "@/lib/store";
 import { toast } from "@/lib/ui-feedback";
 import type { AniListMedia } from "@/types/anilist";
+import type {
+  ActivityFeed,
+  EpisodeFeedback,
+  ReviewListItem,
+  UserWork,
+} from "@/types/database";
 
 export const NATIVE_OFFLINE_READONLY_MESSAGE =
   "Offline-Lesemodus: Änderungen sind erst wieder mit Internet möglich.";
+
+export const OFFLINE_PENDING_PREFIX = "offline_pending_";
+
+export function isOfflinePendingId(id?: string | null): boolean {
+  return Boolean(id && id.startsWith(OFFLINE_PENDING_PREFIX));
+}
 
 export class NativeOfflineReadOnlyError extends Error {
   constructor(message = NATIVE_OFFLINE_READONLY_MESSAGE) {
@@ -47,9 +60,38 @@ export function assertNativeOnlineWrite(actionLabel?: string): void {
   );
 }
 
+export type NativeWorkPatchKind = "progress" | "status" | "save";
+
+export type NativeOutboxJob =
+  | {
+      id: string;
+      type: "WORK_PATCH";
+      userId: string;
+      workId: string;
+      kind: NativeWorkPatchKind;
+      patch: Partial<UserWork>;
+      updatedAt: number;
+    }
+  | {
+      id: string;
+      type: "CREATE_REVIEW_LIST";
+      userId: string;
+      title: string;
+      items: ReviewListItem[];
+      createdAt: string;
+    }
+  | {
+      id: string;
+      type: "ADD_SINGLE_FEEDBACK";
+      userId: string;
+      item: ReviewListItem;
+      createdAt: string;
+    };
+
 const MEDIA_KEY = "anilist_media_v1";
 const QUERY_KEY = "anilist_queries_v1";
 const FS_SNAPSHOTS_KEY = "fs_snapshots_v1";
+const OUTBOX_KEY = "offline_outbox_v1";
 const MAX_PERSISTED_MEDIA = 800;
 const MAX_PERSISTED_QUERIES = 120;
 const MAX_FS_SNAPSHOTS = 60;
@@ -86,6 +128,7 @@ function getOfflineStore(): UseStore | null {
 const mediaMap = new Map<number, CachedMediaEntry>();
 const queryMap = new Map<string, CachedQueryEntry>();
 const fsMap = new Map<string, CachedFsEntry>();
+let outboxJobs: NativeOutboxJob[] = [];
 let hydrationPromise: Promise<void> | null = null;
 let mediaFlushTimer: ReturnType<typeof setTimeout> | null = null;
 let queryFlushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -94,6 +137,15 @@ let lastNativeReadError: string | null = null;
 
 export function getLastNativeReadError(): string | null {
   return lastNativeReadError;
+}
+
+function syncPendingCountToStore(): void {
+  if (!isNativeApp()) return;
+  try {
+    useAppStore.getState().setPendingOfflineCount(outboxJobs.length);
+  } catch {
+    // ignore store init edge cases
+  }
 }
 
 function ensureHydrated(): Promise<void> {
@@ -105,11 +157,13 @@ function ensureHydrated(): Promise<void> {
     if (!store) return;
 
     try {
-      const [storedMedia, storedQueries, storedFs] = await Promise.all([
-        get<unknown>(MEDIA_KEY, store).catch(() => undefined),
-        get<unknown>(QUERY_KEY, store).catch(() => undefined),
-        get<unknown>(FS_SNAPSHOTS_KEY, store).catch(() => undefined),
-      ]);
+      const [storedMedia, storedQueries, storedFs, storedOutbox] =
+        await Promise.all([
+          get<unknown>(MEDIA_KEY, store).catch(() => undefined),
+          get<unknown>(QUERY_KEY, store).catch(() => undefined),
+          get<unknown>(FS_SNAPSHOTS_KEY, store).catch(() => undefined),
+          get<unknown>(OUTBOX_KEY, store).catch(() => undefined),
+        ]);
 
       if (Array.isArray(storedMedia)) {
         for (const entry of storedMedia) {
@@ -169,6 +223,29 @@ function ensureHydrated(): Promise<void> {
             }
           }
         }
+      }
+
+      if (Array.isArray(storedOutbox)) {
+        const loadedJobs: NativeOutboxJob[] = [];
+        for (const rawJob of storedOutbox) {
+          if (
+            rawJob &&
+            typeof rawJob === "object" &&
+            "id" in rawJob &&
+            "type" in rawJob &&
+            "userId" in rawJob
+          ) {
+            loadedJobs.push(rawJob as NativeOutboxJob);
+          }
+        }
+        // Merge safely in case a job was enqueued concurrently before hydration resolved
+        const existingIds = new Set(outboxJobs.map((j) => j.id));
+        const merged = [
+          ...loadedJobs.filter((j) => !existingIds.has(j.id)),
+          ...outboxJobs,
+        ];
+        outboxJobs = merged;
+        syncPendingCountToStore();
       }
     } catch {
       // ignore corrupted/unavailable IndexedDB storage
@@ -232,6 +309,280 @@ function setNativeFsSnapshot(cacheKey: string, data: unknown): void {
       scheduleFsFlush();
     })
     .catch(() => {});
+}
+
+async function persistOutboxNow(): Promise<void> {
+  syncPendingCountToStore();
+  if (!isNativeApp()) return;
+  const store = getOfflineStore();
+  if (!store) return;
+  try {
+    await set(OUTBOX_KEY, outboxJobs, store);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function patchNativeCachedUserWork(
+  userId: string,
+  workId: string,
+  patch: Partial<UserWork>
+): void {
+  if (!isNativeApp() || !userId || !workId) return;
+  const now = Date.now();
+  ensureHydrated()
+    .then(() => {
+      const listKey = `fs:user_works:${userId}`;
+      const listEntry = fsMap.get(listKey);
+      if (listEntry && Array.isArray(listEntry.data)) {
+        const works = listEntry.data as UserWork[];
+        let found = false;
+        const updatedList = works.map((w) => {
+          if (w.work_id === workId) {
+            found = true;
+            return { ...w, ...patch, updated_at: patch.updated_at ?? now };
+          }
+          return w;
+        });
+        if (found) {
+          fsMap.set(listKey, { data: updatedList, timestamp: now });
+        }
+      }
+
+      const itemKey = `fs:user_work:${userId}:${workId}`;
+      const itemEntry = fsMap.get(itemKey);
+      if (itemEntry && itemEntry.data && typeof itemEntry.data === "object") {
+        fsMap.set(itemKey, {
+          data: {
+            ...(itemEntry.data as UserWork),
+            ...patch,
+            updated_at: patch.updated_at ?? now,
+          },
+          timestamp: now,
+        });
+      }
+
+      scheduleFsFlush();
+    })
+    .catch(() => {});
+}
+
+export async function refreshNativeOutboxCount(): Promise<number> {
+  if (!isNativeApp()) return 0;
+  await ensureHydrated();
+  syncPendingCountToStore();
+  return outboxJobs.length;
+}
+
+export async function getNativeOutboxJobs(): Promise<NativeOutboxJob[]> {
+  if (!isNativeApp()) return [];
+  await ensureHydrated();
+  return [...outboxJobs];
+}
+
+export async function removeNativeOutboxJob(jobId: string): Promise<boolean> {
+  if (!isNativeApp() || !jobId) return false;
+  await ensureHydrated();
+  const prevLen = outboxJobs.length;
+  outboxJobs = outboxJobs.filter((j) => j.id !== jobId);
+  if (outboxJobs.length !== prevLen) {
+    await persistOutboxNow();
+    return true;
+  }
+  return false;
+}
+
+export async function enqueueOfflineWorkPatch(
+  userId: string,
+  workId: string,
+  patch: Partial<UserWork>,
+  kind: NativeWorkPatchKind
+): Promise<void> {
+  if (!isNativeApp() || !userId || !workId) return;
+  await ensureHydrated();
+  const now = Date.now();
+  const jobId = `work_patch:${userId}_${workId}`;
+  const existingIdx = outboxJobs.findIndex((j) => j.id === jobId);
+
+  if (existingIdx >= 0 && outboxJobs[existingIdx].type === "WORK_PATCH") {
+    const existing = outboxJobs[existingIdx] as Extract<
+      NativeOutboxJob,
+      { type: "WORK_PATCH" }
+    >;
+    outboxJobs[existingIdx] = {
+      id: jobId,
+      type: "WORK_PATCH",
+      userId,
+      workId,
+      kind: existing.kind === kind ? kind : "save",
+      patch: { ...existing.patch, ...patch },
+      updatedAt: now,
+    };
+  } else {
+    outboxJobs.push({
+      id: jobId,
+      type: "WORK_PATCH",
+      userId,
+      workId,
+      kind,
+      patch: { ...patch },
+      updatedAt: now,
+    });
+  }
+
+  await persistOutboxNow();
+  patchNativeCachedUserWork(userId, workId, { ...patch, updated_at: now });
+}
+
+function buildPendingActivityFromJob(
+  job: Extract<NativeOutboxJob, { type: "CREATE_REVIEW_LIST" }>
+): ActivityFeed {
+  return {
+    activity_id: job.id,
+    user_id: job.userId,
+    action_type: "REVIEW_LIST",
+    text: job.title,
+    review_items: job.items,
+    work_ids: Array.from(new Set(job.items.map((i) => i.work_id))),
+    reactions: {},
+    timestamp: job.createdAt,
+  };
+}
+
+function buildPendingFeedbackFromJob(
+  job: Extract<NativeOutboxJob, { type: "ADD_SINGLE_FEEDBACK" }>
+): EpisodeFeedback {
+  const result: EpisodeFeedback = {
+    feedback_id: job.id,
+    user_id: job.userId,
+    work_id: job.item.work_id,
+    episode_num: job.item.episode_num,
+    media_type: job.item.media_type,
+    text: job.item.text,
+    timestamp: job.createdAt,
+    reactions: {},
+  };
+  if (typeof job.item.episode_end === "number") {
+    result.episode_end = job.item.episode_end;
+  }
+  if (Array.isArray(job.item.episodes) && job.item.episodes.length > 0) {
+    result.episodes = job.item.episodes;
+  }
+  if (typeof job.item.rating === "number") {
+    result.rating = job.item.rating;
+  }
+  return result;
+}
+
+export async function enqueueOfflineReviewList(
+  userId: string,
+  title: string,
+  items: ReviewListItem[]
+): Promise<ActivityFeed> {
+  const createdAt = new Date().toISOString();
+  const jobId = `${OFFLINE_PENDING_PREFIX}rl_${Date.now()}_${Math.random()
+    .toString(36)
+    .slice(2, 7)}`;
+
+  const job: Extract<NativeOutboxJob, { type: "CREATE_REVIEW_LIST" }> = {
+    id: jobId,
+    type: "CREATE_REVIEW_LIST",
+    userId,
+    title,
+    items,
+    createdAt,
+  };
+
+  if (isNativeApp()) {
+    await ensureHydrated();
+    outboxJobs.push(job);
+    await persistOutboxNow();
+  }
+
+  return buildPendingActivityFromJob(job);
+}
+
+export async function enqueueOfflineSingleFeedback(
+  userId: string,
+  item: ReviewListItem
+): Promise<EpisodeFeedback> {
+  const createdAt = new Date().toISOString();
+  const jobId = `${OFFLINE_PENDING_PREFIX}fb_${Date.now()}_${Math.random()
+    .toString(36)
+    .slice(2, 7)}`;
+
+  const job: Extract<NativeOutboxJob, { type: "ADD_SINGLE_FEEDBACK" }> = {
+    id: jobId,
+    type: "ADD_SINGLE_FEEDBACK",
+    userId,
+    item,
+    createdAt,
+  };
+
+  if (isNativeApp()) {
+    await ensureHydrated();
+    outboxJobs.push(job);
+    await persistOutboxNow();
+  }
+
+  return buildPendingFeedbackFromJob(job);
+}
+
+export async function getPendingOfflineActivities(): Promise<ActivityFeed[]> {
+  if (!isNativeApp()) return [];
+  await ensureHydrated();
+  return outboxJobs
+    .filter(
+      (j): j is Extract<NativeOutboxJob, { type: "CREATE_REVIEW_LIST" }> =>
+        j.type === "CREATE_REVIEW_LIST"
+    )
+    .map(buildPendingActivityFromJob)
+    .reverse();
+}
+
+export async function getPendingOfflineFeedback(
+  workId?: string
+): Promise<EpisodeFeedback[]> {
+  if (!isNativeApp()) return [];
+  await ensureHydrated();
+  const items: EpisodeFeedback[] = [];
+
+  for (let i = outboxJobs.length - 1; i >= 0; i--) {
+    const job = outboxJobs[i];
+    if (job.type === "ADD_SINGLE_FEEDBACK") {
+      if (!workId || job.item.work_id === workId) {
+        items.push(buildPendingFeedbackFromJob(job));
+      }
+    } else if (job.type === "CREATE_REVIEW_LIST") {
+      job.items.forEach((revItem, idx) => {
+        if (!workId || revItem.work_id === workId) {
+          const entry: EpisodeFeedback = {
+            feedback_id: `${job.id}_item_${idx}`,
+            user_id: job.userId,
+            work_id: revItem.work_id,
+            episode_num: revItem.episode_num,
+            media_type: revItem.media_type,
+            text: revItem.text,
+            activity_id: job.id,
+            timestamp: job.createdAt,
+            reactions: {},
+          };
+          if (typeof revItem.episode_end === "number") {
+            entry.episode_end = revItem.episode_end;
+          }
+          if (Array.isArray(revItem.episodes) && revItem.episodes.length > 0) {
+            entry.episodes = revItem.episodes;
+          }
+          if (typeof revItem.rating === "number") {
+            entry.rating = revItem.rating;
+          }
+          items.push(entry);
+        }
+      });
+    }
+  }
+
+  return items;
 }
 
 export async function withNativeOfflineRead<T>(

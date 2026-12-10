@@ -20,7 +20,7 @@ import { AniListMedia, getAniListTitle } from "@/types/anilist";
 import { useAppStore } from "@/lib/store";
 import { toast } from "@/lib/ui-feedback";
 import WhatsAppReviewFeed from "@/components/ui/WhatsAppReviewFeed";
-import { workHref } from "@/lib/platform";
+import { isNativeApp, workHref } from "@/lib/platform";
 
 interface CalendarStripItem {
   work_id: string;
@@ -209,7 +209,7 @@ function HomeContent() {
   ) => {
     if (!currentUserUid) return;
     if (maxAllowed !== null && nextEp > maxAllowed) return;
-    if (!isOnline) {
+    if (!isOnline && !isNativeApp()) {
       toast.error(
         "Keine Internetverbindung. Fortschritt konnte nicht gespeichert werden."
       );

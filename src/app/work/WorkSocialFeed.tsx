@@ -18,6 +18,7 @@ import { useAppStore } from "@/lib/store";
 import { confirmAction, toast } from "@/lib/ui-feedback";
 import { SpoilerText } from "@/components/ui/SpoilerText";
 import { profileHref } from "@/lib/platform";
+import { isOfflinePendingId } from "@/lib/nativeOffline";
 
 function sortFeedbackDesc(a: EpisodeFeedback, b: EpisodeFeedback): number {
   if (b.episode_num !== a.episode_num) {
@@ -182,8 +183,14 @@ export function WorkSocialFeed({
         ) {
           setSelectedEpisode(created.episode_num);
         }
-        toast.success("Feedback gepostet.");
-        triggerReload();
+        if (isOfflinePendingId(created.feedback_id)) {
+          toast.info(
+            "Offline gespeichert – wird gesendet, sobald wieder Internet da ist."
+          );
+        } else {
+          toast.success("Feedback gepostet.");
+          triggerReload();
+        }
       }
     } catch (err) {
       console.error(err);
@@ -435,7 +442,12 @@ export function WorkSocialFeed({
                     <span className="text-xs text-gray-500">{timeAgo}</span>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap justify-end">
+                    {isOfflinePendingId(item.feedback_id) && (
+                      <span className="rounded-full bg-amber-500/15 border border-amber-500/35 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                        Wartet auf Sync
+                      </span>
+                    )}
                     <span className="rounded-full bg-accent-soft border border-accent-border px-2.5 py-0.5 text-xs font-bold text-accent-light">
                       {formatFeedbackEpisodeLabel(item, itemUnit)}
                     </span>
