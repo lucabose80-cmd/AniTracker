@@ -17,6 +17,7 @@ on:
       - ".github/workflows/build-android-apk.yml"
       - "src/lib/nativeOffline.ts"
       - "src/lib/nativeOfflineSync.ts"
+      - "src/lib/nativeReleaseNotifications.ts"
       - "src/lib/nativeBridge.ts"
   workflow_dispatch:
 

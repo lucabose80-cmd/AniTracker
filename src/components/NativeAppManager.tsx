@@ -3,7 +3,11 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Download, X } from "lucide-react";
+import { App } from "@capacitor/app";
+import type { PluginListenerHandle } from "@capacitor/core";
+import { auth } from "@/lib/firebase";
 import { isNativeApp } from "@/lib/platform";
+import { useAppStore } from "@/lib/store";
 import {
   OTA_READY_EVENT,
   OtaReadyDetail,
@@ -12,6 +16,19 @@ import {
   initOfflineFirstOtaUpdater,
   setupNativePushListeners,
 } from "@/lib/nativeBridge";
+import {
+  scheduleNativeReleaseNotificationsDebounced,
+  setupNativeLocalNotificationListeners,
+} from "@/lib/nativeReleaseNotifications";
+
+function getTimezoneSignature(): string {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    return `${tz}|${new Date().getTimezoneOffset()}`;
+  } catch {
+    return `${new Date().getTimezoneOffset()}`;
+  }
+}
 
 export function NativeAppManager() {
   const router = useRouter();
@@ -23,6 +40,19 @@ export function NativeAppManager() {
 
     let disposed = false;
     let cleanupOta: (() => void) | null = null;
+    let lastTzSignature = getTimezoneSignature();
+
+    const checkTimezoneChange = () => {
+      const nextSignature = getTimezoneSignature();
+      if (nextSignature !== lastTzSignature) {
+        lastTzSignature = nextSignature;
+        useAppStore.getState().triggerReload();
+        const uid = auth?.currentUser?.uid;
+        if (uid) {
+          scheduleNativeReleaseNotificationsDebounced(uid);
+        }
+      }
+    };
 
     const handleOtaReadyEvent = (e: Event) => {
       const custom = e as CustomEvent<OtaReadyDetail>;
@@ -48,13 +78,35 @@ export function NativeAppManager() {
       router.push(route);
     });
 
+    const cleanupLocalNotifs = setupNativeLocalNotificationListeners((route) => {
+      router.push(route);
+    });
+
     const cleanupLifecycle = initNativeLifecycle();
+
+    let tzAppHandle: PluginListenerHandle | null = null;
+    App.addListener("resume", checkTimezoneChange)
+      .then((h) => {
+        if (disposed) h.remove().catch(() => {});
+        else tzAppHandle = h;
+      })
+      .catch(() => {});
+
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        checkTimezoneChange();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
       disposed = true;
       window.removeEventListener(OTA_READY_EVENT, handleOtaReadyEvent);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      tzAppHandle?.remove().catch(() => {});
       cleanupOta?.();
       cleanupPush();
+      cleanupLocalNotifs();
       cleanupLifecycle();
     };
   }, [router]);

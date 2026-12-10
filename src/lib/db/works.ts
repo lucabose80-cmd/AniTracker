@@ -18,6 +18,7 @@ import {
   patchNativeCachedUserWork,
   withNativeOfflineRead,
 } from "@/lib/nativeOffline";
+import { scheduleNativeReleaseNotificationsDebounced } from "@/lib/nativeReleaseNotifications";
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
   const result: Record<string, unknown> = {};
@@ -51,6 +52,7 @@ export async function saveUserWork(
       cleanData as Partial<UserWork>,
       "save"
     );
+    scheduleNativeReleaseNotificationsDebounced(userId);
     return;
   }
   if (!db) throw new Error("Firestore ist nicht initialisiert");
@@ -85,6 +87,7 @@ export async function saveUserWork(
     work_id: workId,
     updated_at: now,
   });
+  scheduleNativeReleaseNotificationsDebounced(userId);
 }
 
 // Holt die Tracking-Daten eines Users für ein spezifisches Werk
@@ -186,6 +189,7 @@ export async function updateEpisodeProgress(
       { current_episode, auto_added: false },
       "progress"
     );
+    scheduleNativeReleaseNotificationsDebounced(userId);
     return;
   }
   if (!db) return;
@@ -220,6 +224,7 @@ export async function updateEpisodeProgress(
     auto_added: false,
     updated_at: now,
   });
+  scheduleNativeReleaseNotificationsDebounced(userId);
 }
 
 export async function updateUserWorkStatus(
@@ -234,6 +239,7 @@ export async function updateUserWorkStatus(
       { status, auto_added: false },
       "status"
     );
+    scheduleNativeReleaseNotificationsDebounced(userId);
     return;
   }
   if (!db) return;
@@ -267,4 +273,5 @@ export async function updateUserWorkStatus(
     auto_added: false,
     updated_at: now,
   });
+  scheduleNativeReleaseNotificationsDebounced(userId);
 }

@@ -21,6 +21,7 @@ import { useAppStore } from "@/lib/store";
 import { toast } from "@/lib/ui-feedback";
 import WhatsAppReviewFeed from "@/components/ui/WhatsAppReviewFeed";
 import { isNativeApp, workHref } from "@/lib/platform";
+import { syncNativeReleaseNotifications } from "@/lib/nativeReleaseNotifications";
 
 interface CalendarStripItem {
   work_id: string;
@@ -98,15 +99,27 @@ function HomeContent() {
         .map((w) => parseInt(w.work_id, 10))
         .filter((id) => !Number.isNaN(id) && id > 0);
 
+      let mediaMap: Record<string, AniListMedia> = {};
       if (idsToFetch.length > 0) {
         const mediaList = await fetchAniListBatch(idsToFetch);
         const map: Record<string, AniListMedia> = {};
         mediaList.forEach((m) => {
           map[m.id.toString()] = m;
         });
+        mediaMap = map;
         setUserAniListDetails(map);
       } else {
         setUserAniListDetails({});
+      }
+
+      if (isNativeApp()) {
+        syncNativeReleaseNotifications({
+          userId: uid,
+          userWorks: works,
+          aniListDetails: mediaMap,
+          calendarOverrides: overrides,
+          pausedWorksMap: pauses,
+        }).catch(() => {});
       }
     } catch (err) {
       console.error("Failed to load home user data:", err);

@@ -33,11 +33,27 @@ import { UserProfile, UserWork } from "@/types/database";
 import { AniListMedia, getAniListTitle } from "@/types/anilist";
 import { toast } from "@/lib/ui-feedback";
 import { useIsNativeApp, workHref, apiUrl } from "@/lib/platform";
+import { format } from "date-fns";
+import { de } from "date-fns/locale";
+import {
+  getCalendarOverrides,
+  getDeviceTimezoneInfo,
+  type DeviceTimezoneInfo,
+} from "@/lib/db/calendar";
+import { getPausedWorksMap } from "@/lib/db/pauses";
 import {
   checkOtaUpdate,
   getInstalledOtaInfo,
   runNativeConnectionDiagnostics,
 } from "@/lib/nativeBridge";
+import {
+  cancelAllNativeReleaseNotifications,
+  getNativeReleaseNotificationStatus,
+  rescheduleNativeReleaseNotificationsFromCache,
+  scheduleTestOfflineReleaseNotification,
+  setLocalReleaseNotifsEnabled,
+  type NativeReleaseNotificationStatus,
+} from "@/lib/nativeReleaseNotifications";
 import { AccountPasswordPanel } from "@/components/ui/AccountPasswordPanel";
 
 interface FavoriteWorkDetails extends AniListMedia {
@@ -94,6 +110,7 @@ export default function ProfilePage() {
   const contentType = useAppStore((s) => s.contentType);
   const accentTheme = useAppStore((s) => s.accentTheme);
   const setAccentTheme = useAppStore((s) => s.setAccentTheme);
+  const reloadTrigger = useAppStore((s) => s.reloadTrigger);
 
   const [user, setUser] = useState<User | null>(null);
   const [dbUser, setDbUser] = useState<UserProfile | null>(null);
@@ -111,6 +128,12 @@ export default function ProfilePage() {
   const [otaStatusError, setOtaStatusError] = useState(false);
   const [diagChecking, setDiagChecking] = useState(false);
   const [diagText, setDiagText] = useState<string | null>(null);
+  const [localNotifStatus, setLocalNotifStatus] =
+    useState<NativeReleaseNotificationStatus | null>(null);
+  const [localNotifBusy, setLocalNotifBusy] = useState(false);
+  const [deviceTzInfo, setDeviceTzInfo] = useState<DeviceTimezoneInfo | null>(
+    null
+  );
 
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [editUsername, setEditUsername] = useState("");
@@ -130,10 +153,16 @@ export default function ProfilePage() {
   const [onlyMalOpen, setOnlyMalOpen] = useState(false);
 
   useEffect(() => {
-    if (nativeApp) {
-      getInstalledOtaInfo().then(setOtaInfo).catch(() => {});
-    }
-  }, [nativeApp]);
+    if (!nativeApp) return;
+    getInstalledOtaInfo().then(setOtaInfo).catch(() => {});
+    getNativeReleaseNotificationStatus()
+      .then(setLocalNotifStatus)
+      .catch(() => {});
+    const timer = window.setTimeout(() => {
+      setDeviceTzInfo(getDeviceTimezoneInfo());
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [nativeApp, reloadTrigger]);
 
   useEffect(() => {
     if (!auth) return;
@@ -166,6 +195,11 @@ export default function ProfilePage() {
         } else {
           setAniListDetails({});
         }
+        if (nativeApp) {
+          getNativeReleaseNotificationStatus()
+            .then(setLocalNotifStatus)
+            .catch(() => {});
+        }
       } else {
         setDbUser(null);
         setAllWorks([]);
@@ -175,7 +209,7 @@ export default function ProfilePage() {
       }
     });
     return () => unsubscribe();
-  }, []);
+  }, [nativeApp]);
 
   const handleLogout = async () => {
     if (auth) {
@@ -191,6 +225,15 @@ export default function ProfilePage() {
     setNotifySettings(newSettings);
     try {
       await updateNotificationSettings(user.uid, newSettings);
+      if (nativeApp && key === "releases") {
+        rescheduleNativeReleaseNotificationsFromCache(user.uid, {
+          releasesEnabledOverride: newSettings.releases,
+        })
+          .then(() =>
+            getNativeReleaseNotificationStatus().then(setLocalNotifStatus)
+          )
+          .catch(() => {});
+      }
     } catch {
       setNotifySettings(prevSettings);
     }
@@ -310,6 +353,114 @@ export default function ProfilePage() {
       );
     } finally {
       setDiagChecking(false);
+    }
+  };
+
+  const handleToggleLocalReleaseNotifs = async () => {
+    if (!nativeApp || localNotifBusy) return;
+    const currentlyEnabled = localNotifStatus?.enabled ?? true;
+    const nextEnabled = !currentlyEnabled;
+    setLocalNotifBusy(true);
+    try {
+      setLocalReleaseNotifsEnabled(nextEnabled);
+      if (nextEnabled) {
+        if (!user) {
+          toast.info(
+            "Bitte melde dich einmal an, damit Release-Termine geplant werden können."
+          );
+        } else {
+          if (typeof navigator !== "undefined" && navigator.onLine) {
+            await Promise.allSettled([
+              getCalendarOverrides(),
+              getPausedWorksMap(),
+            ]);
+          }
+          const res = await rescheduleNativeReleaseNotificationsFromCache(
+            user.uid,
+            { requestPermissionIfNeeded: true }
+          );
+          if (res.permissionDenied) {
+            setLocalReleaseNotifsEnabled(false);
+            toast.error(
+              "Bitte erlaube Benachrichtigungen in den Android-App-Einstellungen."
+            );
+          } else {
+            toast.success(
+              `Offline-Release-Benachrichtigungen aktiv (${res.scheduled} geplant).`
+            );
+          }
+        }
+      } else {
+        await cancelAllNativeReleaseNotifications();
+        toast.info("Offline-Release-Benachrichtigungen deaktiviert.");
+      }
+      const latestStatus = await getNativeReleaseNotificationStatus();
+      setLocalNotifStatus(latestStatus);
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Offline-Benachrichtigungen konnten nicht umgestellt werden."
+      );
+    } finally {
+      setLocalNotifBusy(false);
+    }
+  };
+
+  const handleRescheduleLocalNotifs = async () => {
+    if (!nativeApp || localNotifBusy) return;
+    if (!user) {
+      toast.info("Bitte zuerst einloggen.");
+      return;
+    }
+    setLocalNotifBusy(true);
+    try {
+      if (typeof navigator !== "undefined" && navigator.onLine) {
+        await Promise.allSettled([getCalendarOverrides(), getPausedWorksMap()]);
+      }
+      const res = await rescheduleNativeReleaseNotificationsFromCache(user.uid, {
+        requestPermissionIfNeeded: true,
+      });
+      const latestStatus = await getNativeReleaseNotificationStatus();
+      setLocalNotifStatus(latestStatus);
+      if (res.permissionDenied) {
+        toast.error(
+          "Benachrichtigungs-Berechtigung in Android nicht erteilt."
+        );
+      } else {
+        toast.success(
+          `${res.scheduled} Release-Benachrichtigung(en) für die nächsten 14 Tage geplant.`
+        );
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Neuplanung der Benachrichtigungen fehlgeschlagen."
+      );
+    } finally {
+      setLocalNotifBusy(false);
+    }
+  };
+
+  const handleTestLocalNotif = async () => {
+    if (!nativeApp || localNotifBusy) return;
+    setLocalNotifBusy(true);
+    try {
+      const res = await scheduleTestOfflineReleaseNotification(5);
+      toast.success(
+        res.exact
+          ? "Test-Benachrichtigung in 5 Sek. geplant — sperre jetzt das Handy oder teste den Flugmodus."
+          : "Test-Benachrichtigung in 5 Sek. geplant (Hinweis: Ohne ‚Alarme & Erinnerungen‘-Freigabe kann Android im Energiesparmodus leicht verzögern)."
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Test-Benachrichtigung fehlgeschlagen."
+      );
+    } finally {
+      setLocalNotifBusy(false);
     }
   };
 
@@ -1000,6 +1151,121 @@ export default function ProfilePage() {
                 {diagText}
               </pre>
             )}
+          </div>
+
+          <div className="mt-3 pt-3 border-t border-gray-800/80 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <Bell size={13} className="text-accent-text shrink-0" />
+                  <span>Offline-Release-Benachrichtigungen</span>
+                </div>
+                <p className="text-[11px] text-gray-400 mt-0.5 leading-snug">
+                  Plant bekannte Folgen &amp; Kapitel der nächsten 14 Tage lokal
+                  im Handy (funktioniert auch im Flugmodus).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleToggleLocalReleaseNotifs}
+                disabled={localNotifBusy}
+                aria-label="Offline-Release-Benachrichtigungen umschalten"
+                className={`w-11 h-6 rounded-full transition-colors relative shrink-0 disabled:opacity-50 ${
+                  localNotifStatus?.enabled ?? true
+                    ? "bg-accent"
+                    : "bg-gray-700"
+                }`}
+              >
+                <span
+                  className={`absolute top-1 left-1 bg-white w-4 h-4 rounded-full transition-transform ${
+                    localNotifStatus?.enabled ?? true
+                      ? "translate-x-5"
+                      : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-gray-800/90 bg-surface-inset px-3 py-2 text-[11px] text-gray-300 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Berechtigung:{" "}
+                  <strong
+                    className={
+                      localNotifStatus?.permission === "granted"
+                        ? "text-emerald-300"
+                        : localNotifStatus?.permission === "denied"
+                        ? "text-rose-300"
+                        : "text-amber-300"
+                    }
+                  >
+                    {localNotifStatus?.permission === "granted"
+                      ? "Erlaubt"
+                      : localNotifStatus?.permission === "denied"
+                      ? "Blockiert"
+                      : "Ausstehend"}
+                  </strong>
+                </span>
+                <span>
+                  Geplant:{" "}
+                  <strong className="text-white tabular-nums">
+                    {localNotifStatus?.pendingCount ?? 0}
+                  </strong>
+                </span>
+              </div>
+
+              {localNotifStatus?.nextNotification && (
+                <p className="text-gray-400 truncate">
+                  Nächste:{" "}
+                  <span className="text-gray-200 font-medium">
+                    {localNotifStatus.nextNotification.body ||
+                      localNotifStatus.nextNotification.title}
+                  </span>{" "}
+                  ·{" "}
+                  {format(
+                    new Date(localNotifStatus.nextNotification.atMs),
+                    "EEE dd.MM. HH:mm",
+                    { locale: de }
+                  )}
+                </p>
+              )}
+
+              {deviceTzInfo && (
+                <p className="text-gray-400 leading-snug">
+                  Zeitzone:{" "}
+                  <span className="text-gray-200 font-medium">
+                    {deviceTzInfo.timeZone} ({deviceTzInfo.offsetLabel})
+                  </span>
+                  {deviceTzInfo.differsFromBerlin
+                    ? " · Reise-Modus aktiv (Alarme fest in UTC verankert)"
+                    : " · Termine fest in UTC verankert"}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleRescheduleLocalNotifs}
+                disabled={localNotifBusy}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-surface-inset hover:bg-gray-800 px-3 py-1.5 text-[11px] font-semibold text-gray-200 transition disabled:opacity-50"
+              >
+                <RefreshCw
+                  size={12}
+                  className={localNotifBusy ? "animate-spin" : ""}
+                />
+                Jetzt neu planen
+              </button>
+              <button
+                type="button"
+                onClick={handleTestLocalNotif}
+                disabled={localNotifBusy}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-accent-border bg-accent-soft hover:bg-accent-soft-hover px-3 py-1.5 text-[11px] font-semibold text-accent-light transition disabled:opacity-50"
+              >
+                <Bell size={12} />
+                Test in 5 Sek. (Offline)
+              </button>
+            </div>
           </div>
         </section>
       )}

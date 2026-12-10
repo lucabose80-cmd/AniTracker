@@ -7,6 +7,7 @@ import type {
   ActivityFeed,
   EpisodeFeedback,
   ReviewListItem,
+  UserProfile,
   UserWork,
 } from "@/types/database";
 
@@ -365,6 +366,45 @@ export function patchNativeCachedUserWork(
       scheduleFsFlush();
     })
     .catch(() => {});
+}
+
+export function patchNativeCachedUserProfile(
+  uid: string,
+  patch: Partial<UserProfile>
+): void {
+  if (!isNativeApp() || !uid) return;
+  const now = Date.now();
+  ensureHydrated()
+    .then(() => {
+      const key = `fs:user_profile:${uid}`;
+      const existing = fsMap.get(key);
+      if (existing && existing.data && typeof existing.data === "object") {
+        fsMap.set(key, {
+          data: {
+            ...(existing.data as UserProfile),
+            ...patch,
+          },
+          timestamp: now,
+        });
+        scheduleFsFlush();
+      }
+    })
+    .catch(() => {});
+}
+
+export function getNativeFsSnapshotTimestamp(cacheKey: string): number | null {
+  if (!isNativeApp() || !cacheKey) return null;
+  const entry = fsMap.get(cacheKey);
+  return entry && typeof entry.timestamp === "number" ? entry.timestamp : null;
+}
+
+export async function getNativeFsSnapshotData<T>(
+  cacheKey: string
+): Promise<T | null> {
+  if (!isNativeApp() || !cacheKey) return null;
+  await ensureHydrated();
+  const entry = fsMap.get(cacheKey);
+  return entry !== undefined ? (entry.data as T) : null;
 }
 
 export async function refreshNativeOutboxCount(): Promise<number> {

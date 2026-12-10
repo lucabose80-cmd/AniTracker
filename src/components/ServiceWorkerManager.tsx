@@ -7,6 +7,7 @@ import { syncExistingPushToken, setupOnMessage } from "@/lib/fcm";
 import { isNativeApp } from "@/lib/platform";
 import { refreshNativeOutboxCount } from "@/lib/nativeOffline";
 import { syncNativeOfflineOutbox } from "@/lib/nativeOfflineSync";
+import { scheduleNativeReleaseNotificationsDebounced } from "@/lib/nativeReleaseNotifications";
 import type { User } from "firebase/auth";
 
 export function ServiceWorkerManager() {
@@ -194,6 +195,9 @@ export function ServiceWorkerManager() {
           }
           if (nativeApp && navigator.onLine) {
             syncNativeOfflineOutbox().catch(() => {});
+          }
+          if (nativeApp) {
+            scheduleNativeReleaseNotificationsDebounced(user.uid);
           }
 
           const { collection, query, where, onSnapshot } = await import(

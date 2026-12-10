@@ -16,6 +16,7 @@ import {
   addSingleEpisodeFeedback,
   createReviewList,
 } from "@/lib/db/feedback";
+import { scheduleNativeReleaseNotificationsDebounced } from "@/lib/nativeReleaseNotifications";
 
 export interface SyncOutboxResult {
   synced: number;
@@ -112,6 +113,7 @@ export async function syncNativeOfflineOutbox(): Promise<SyncOutboxResult> {
           : `${synced} Offline-Änderungen synchronisiert!`
       );
       store.triggerReload();
+      scheduleNativeReleaseNotificationsDebounced(currentUser.uid);
     }
 
     return {

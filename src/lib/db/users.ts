@@ -11,6 +11,7 @@ import { UserProfile } from "@/types/database";
 import {
   assertNativeOnlineWrite,
   isNativeOffline,
+  patchNativeCachedUserProfile,
   withNativeOfflineRead,
 } from "@/lib/nativeOffline";
 
@@ -113,6 +114,7 @@ export async function updateNotificationSettings(
     },
     { merge: true }
   );
+  patchNativeCachedUserProfile(uid, { notification_settings: settings });
 }
 
 export async function updateUserProfileData(
