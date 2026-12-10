@@ -1,34 +1,36 @@
 package de.lucabose.anipulse.widget;
 
+import android.appwidget.AppWidgetManager;
 import android.content.Context;
 import android.content.Intent;
-import android.net.Uri;
-import android.view.View;
 import android.widget.RemoteViews;
 import android.widget.RemoteViewsService;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
-import java.util.TimeZone;
-
-import de.lucabose.anipulse.R;
+import java.util.Set;
 
 public class ReleasesWidgetService extends RemoteViewsService {
     @Override
     public RemoteViewsFactory onGetViewFactory(Intent intent) {
-        return new ReleasesFactory(getApplicationContext());
+        return new ReleasesFactory(getApplicationContext(), intent);
     }
 
     private static final class ReleasesFactory implements RemoteViewsFactory {
         private final Context context;
+        private final int appWidgetId;
         private final List<JSONObject> items = new ArrayList<>();
+        private final List<Long> stableIds = new ArrayList<>();
         private JSONObject snapshot = new JSONObject();
 
-        ReleasesFactory(Context context) {
+        ReleasesFactory(Context context, Intent intent) {
             this.context = context.getApplicationContext();
+            this.appWidgetId = intent != null
+                ? intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+                : AppWidgetManager.INVALID_APPWIDGET_ID;
         }
 
         @Override
@@ -37,21 +39,28 @@ public class ReleasesWidgetService extends RemoteViewsService {
         @Override
         public void onDataSetChanged() {
             items.clear();
+            stableIds.clear();
             snapshot = WidgetStore.loadSnapshot(context);
-            JSONArray arr = snapshot.optJSONArray("releases");
-            if (arr != null) {
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject obj = arr.optJSONObject(i);
-                    if (obj != null) {
-                        items.add(obj);
-                    }
-                }
+            String mediaFilter = WidgetStore.getMediaFilter(context, appWidgetId);
+            List<JSONObject> filtered = WidgetStore.filterItems(snapshot.optJSONArray("releases"), mediaFilter);
+            int limit = Math.min(WidgetConstants.MAX_COLLECTION_ITEMS, filtered.size());
+            Set<Long> usedIds = new HashSet<>();
+            for (int i = 0; i < limit; i++) {
+                JSONObject item = filtered.get(i);
+                items.add(item);
+                stableIds.add(
+                    WidgetStore.nextUniqueStableId(
+                        "rel_" + item.optString("workId", String.valueOf(i)),
+                        usedIds
+                    )
+                );
             }
         }
 
         @Override
         public void onDestroy() {
             items.clear();
+            stableIds.clear();
         }
 
         @Override
@@ -64,69 +73,7 @@ public class ReleasesWidgetService extends RemoteViewsService {
             if (position < 0 || position >= items.size()) {
                 return null;
             }
-            JSONObject item = items.get(position);
-            RemoteViews rv = new RemoteViews(context.getPackageName(), R.layout.widget_releases_item);
-
-            String workId = item.optString("workId", "");
-            String title = item.optString("title", "Werk");
-            String mediaType = item.optString("mediaType", "ANIME");
-            int epNum = item.optInt("episodeNumber", 0);
-            int currentEp = item.optInt("currentEpisode", 0);
-            long airingAtSec = item.optLong("airingAtSec", 0L);
-            boolean isFlexible = item.optBoolean("isFlexible", false);
-            String flexibleLabel = item.optString("flexibleLabel", "");
-            boolean isPaused = item.optBoolean("isPaused", false);
-            boolean isDub = item.optBoolean("isStaggeredDub", false);
-
-            String unit = "MANGA".equalsIgnoreCase(mediaType) ? "Kap." : "Ep.";
-            StringBuilder sub = new StringBuilder();
-            if (epNum > 0) {
-                sub.append(unit).append(" ").append(epNum);
-            } else {
-                sub.append("MANGA".equalsIgnoreCase(mediaType) ? "Manga" : "Anime");
-            }
-            if (currentEp > 0) {
-                sub.append(" · Stand: ").append(currentEp);
-            }
-            if (isDub) {
-                sub.append(" · Dub");
-            }
-            if (isPaused) {
-                sub.append(" · Pause");
-            }
-
-            String timeLabel = WidgetFormatters.formatReleaseTimeLabel(
-                airingAtSec,
-                System.currentTimeMillis(),
-                isFlexible,
-                flexibleLabel,
-                TimeZone.getDefault()
-            );
-
-            rv.setTextViewText(R.id.release_item_title, title);
-            rv.setTextViewText(R.id.release_item_sub, sub.toString());
-            rv.setTextViewText(R.id.release_item_time, timeLabel);
-
-            if (isPaused) {
-                rv.setInt(R.id.release_item_time, "setBackgroundResource", R.drawable.widget_pill_amber);
-                rv.setTextColor(R.id.release_item_time, WidgetConstants.COLOR_AMBER_TEXT);
-            } else {
-                rv.setInt(R.id.release_item_time, "setBackgroundResource", WidgetStore.getAccentPillDrawable(snapshot));
-                rv.setTextColor(R.id.release_item_time, WidgetStore.getAccentLightColor(snapshot));
-            }
-
-            if (isDub) {
-                rv.setViewVisibility(R.id.release_item_dub, View.VISIBLE);
-            } else {
-                rv.setViewVisibility(R.id.release_item_dub, View.GONE);
-            }
-
-            Intent fillInIntent = new Intent();
-            String route = !workId.isEmpty() ? ("/work?id=" + Uri.encode(workId)) : "/calendar";
-            fillInIntent.putExtra(WidgetConstants.EXTRA_ROUTE, route);
-            rv.setOnClickFillInIntent(R.id.release_item_root, fillInIntent);
-
-            return rv;
+            return ReleasesWidgetProvider.buildReleaseItemViews(context, snapshot, items.get(position));
         }
 
         @Override
@@ -141,12 +88,15 @@ public class ReleasesWidgetService extends RemoteViewsService {
 
         @Override
         public long getItemId(int position) {
-            return position;
+            if (position < 0 || position >= stableIds.size()) {
+                return position;
+            }
+            return stableIds.get(position);
         }
 
         @Override
         public boolean hasStableIds() {
-            return false;
+            return true;
         }
     }
 }

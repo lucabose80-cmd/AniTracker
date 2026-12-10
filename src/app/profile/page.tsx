@@ -486,7 +486,9 @@ export default function ProfilePage() {
     if (!nativeApp || widgetSyncBusy) return;
     setWidgetSyncBusy(true);
     try {
-      const ok = await syncNativeWidgetsFromCache(user?.uid ?? null);
+      const ok = await syncNativeWidgetsFromCache(user?.uid ?? null, {
+        force: true,
+      });
       const latest = await getNativeWidgetStatus().catch(() => null);
       if (latest) setWidgetStatus(latest);
       if (ok) {
@@ -508,7 +510,7 @@ export default function ProfilePage() {
     if (!nativeApp || widgetSyncBusy) return;
     setWidgetSyncBusy(true);
     try {
-      await syncNativeWidgetsFromCache(user?.uid ?? null);
+      await syncNativeWidgetsFromCache(user?.uid ?? null, { force: true });
       const res = await pinNativeWidget(kind);
       if (!res.supported || !res.requested) {
         toast.info(

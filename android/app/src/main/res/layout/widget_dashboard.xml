@@ -49,6 +49,63 @@
             android:textStyle="bold" />
     </LinearLayout>
 
+    <!-- Anime / Manga Filter Bar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="6dp"
+        android:background="@drawable/widget_filter_bar_bg"
+        android:orientation="horizontal"
+        android:padding="3dp">
+
+        <TextView
+            android:id="@+id/filter_all"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:background="@drawable/widget_pill_emerald"
+            android:gravity="center"
+            android:maxLines="1"
+            android:paddingTop="3.5dp"
+            android:paddingBottom="3.5dp"
+            android:text="Alle"
+            android:textColor="#6EE7B7"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/filter_anime"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="3dp"
+            android:layout_marginEnd="3dp"
+            android:layout_weight="1"
+            android:background="@drawable/widget_tab_inactive"
+            android:gravity="center"
+            android:maxLines="1"
+            android:paddingTop="3.5dp"
+            android:paddingBottom="3.5dp"
+            android:text="Anime"
+            android:textColor="#9CA3AF"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/filter_manga"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:background="@drawable/widget_tab_inactive"
+            android:gravity="center"
+            android:maxLines="1"
+            android:paddingTop="3.5dp"
+            android:paddingBottom="3.5dp"
+            android:text="Manga"
+            android:textColor="#9CA3AF"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
     <!-- Next Release Card -->
     <LinearLayout
         android:id="@+id/dash_next_card"
@@ -57,10 +114,20 @@
         android:background="@drawable/widget_card_bg"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="10dp"
+        android:paddingStart="9dp"
         android:paddingTop="7dp"
-        android:paddingEnd="10dp"
+        android:paddingEnd="9dp"
         android:paddingBottom="7dp">
+
+        <ImageView
+            android:id="@+id/dash_next_cover"
+            android:layout_width="40dp"
+            android:layout_height="56dp"
+            android:layout_marginEnd="9dp"
+            android:background="@drawable/widget_cover_placeholder"
+            android:contentDescription="@string/app_name"
+            android:scaleType="centerCrop"
+            android:src="@drawable/widget_cover_placeholder" />
 
         <LinearLayout
             android:layout_width="0dp"
@@ -82,7 +149,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
-                android:maxLines="1"
+                android:maxLines="2"
                 android:text="@string/widget_dashboard_no_release"
                 android:textColor="#FFFFFF"
                 android:textSize="12sp"
@@ -271,5 +338,37 @@
             android:textColor="#E5E7EB"
             android:textSize="10sp"
             android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Expanded Height Releases List (shown when widget height >= 215dp) -->
+    <LinearLayout
+        android:id="@+id/dash_more_container"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="7dp"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="4dp"
+            android:text="Weitere Releases"
+            android:textColor="#9CA3AF"
+            android:textSize="10.5sp"
+            android:textStyle="bold" />
+
+        <ListView
+            android:id="@+id/widget_list_view"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:cacheColorHint="@android:color/transparent"
+            android:divider="@android:color/transparent"
+            android:dividerHeight="5dp"
+            android:fadeScrollbars="true"
+            android:listSelector="@android:color/transparent"
+            android:scrollbars="vertical" />
     </LinearLayout>
 </LinearLayout>

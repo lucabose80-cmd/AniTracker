@@ -49,8 +49,15 @@ export function NativeAppManager() {
     let disposed = false;
     let cleanupOta: (() => void) | null = null;
     let lastTzSignature = getTimezoneSignature();
+    let lastResumeSyncAt = 0;
 
     const handleResumeSync = () => {
+      const now = Date.now();
+      if (now - lastResumeSyncAt < 1000) {
+        return;
+      }
+      lastResumeSyncAt = now;
+
       const nextSignature = getTimezoneSignature();
       const uid = auth?.currentUser?.uid;
       if (nextSignature !== lastTzSignature) {

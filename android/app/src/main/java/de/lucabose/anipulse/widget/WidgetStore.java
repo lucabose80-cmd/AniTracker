@@ -7,10 +7,15 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.widget.RemoteViews;
 
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
 
 import de.lucabose.anipulse.MainActivity;
 import de.lucabose.anipulse.R;
@@ -34,7 +39,7 @@ public final class WidgetStore {
             prefs(context)
                 .edit()
                 .putString(WidgetConstants.KEY_PAYLOAD_JSON, payloadJson)
-                .commit();
+                .apply();
         }
     }
 
@@ -45,7 +50,7 @@ public final class WidgetStore {
                 .edit()
                 .remove(WidgetConstants.KEY_PAYLOAD_JSON)
                 .remove(WidgetConstants.KEY_PENDING_INCREMENTS_JSON)
-                .commit();
+                .apply();
         }
     }
 
@@ -61,6 +66,45 @@ public final class WidgetStore {
             } catch (JSONException ex) {
                 return new JSONObject();
             }
+        }
+    }
+
+    public static String getMediaFilter(Context context, int appWidgetId) {
+        if (context == null || appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
+            return WidgetConstants.FILTER_ALL;
+        }
+        synchronized (LOCK) {
+            String raw = prefs(context).getString(
+                WidgetConstants.KEY_FILTER_PREFIX + appWidgetId,
+                WidgetConstants.FILTER_ALL
+            );
+            return WidgetFormatters.normalizeMediaFilter(raw);
+        }
+    }
+
+    public static void setMediaFilter(Context context, int appWidgetId, String filter) {
+        if (context == null || appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
+            return;
+        }
+        String normalized = WidgetFormatters.normalizeMediaFilter(filter);
+        synchronized (LOCK) {
+            prefs(context)
+                .edit()
+                .putString(WidgetConstants.KEY_FILTER_PREFIX + appWidgetId, normalized)
+                .apply();
+        }
+    }
+
+    public static void removeWidgetPrefs(Context context, int[] appWidgetIds) {
+        if (context == null || appWidgetIds == null || appWidgetIds.length == 0) {
+            return;
+        }
+        synchronized (LOCK) {
+            SharedPreferences.Editor editor = prefs(context).edit();
+            for (int id : appWidgetIds) {
+                editor.remove(WidgetConstants.KEY_FILTER_PREFIX + id);
+            }
+            editor.apply();
         }
     }
 
@@ -92,6 +136,124 @@ public final class WidgetStore {
         return isBlueAccent(snapshot)
             ? R.drawable.widget_btn_blue
             : R.drawable.widget_btn_emerald;
+    }
+
+    public static List<JSONObject> filterItems(JSONArray source, String mediaFilter) {
+        List<JSONObject> list = new ArrayList<>();
+        if (source == null) {
+            return list;
+        }
+        String normFilter = WidgetFormatters.normalizeMediaFilter(mediaFilter);
+        for (int i = 0; i < source.length(); i++) {
+            JSONObject obj = source.optJSONObject(i);
+            if (obj == null) continue;
+            String mediaType = obj.optString("mediaType", WidgetConstants.FILTER_ANIME);
+            if (WidgetFormatters.matchesMediaFilter(mediaType, normFilter)) {
+                list.add(obj);
+            }
+        }
+        return list;
+    }
+
+    public static long nextUniqueStableId(String key, Set<Long> used) {
+        long id = WidgetFormatters.stableIdFromKey(key);
+        while (!used.add(id)) {
+            id = (id == Long.MAX_VALUE) ? 1L : id + 1L;
+        }
+        return id;
+    }
+
+    public static void bindFilterBar(
+        Context context,
+        RemoteViews rv,
+        JSONObject snapshot,
+        Class<?> providerClass,
+        String kind,
+        int appWidgetId,
+        int baseRequestCode
+    ) {
+        String activeFilter = getMediaFilter(context, appWidgetId);
+        int activeBg = getAccentPillDrawable(snapshot);
+        int activeText = getAccentLightColor(snapshot);
+
+        bindFilterTab(
+            context,
+            rv,
+            R.id.filter_all,
+            WidgetConstants.FILTER_ALL,
+            activeFilter,
+            activeBg,
+            activeText,
+            providerClass,
+            kind,
+            appWidgetId,
+            baseRequestCode
+        );
+        bindFilterTab(
+            context,
+            rv,
+            R.id.filter_anime,
+            WidgetConstants.FILTER_ANIME,
+            activeFilter,
+            activeBg,
+            activeText,
+            providerClass,
+            kind,
+            appWidgetId,
+            baseRequestCode + 1
+        );
+        bindFilterTab(
+            context,
+            rv,
+            R.id.filter_manga,
+            WidgetConstants.FILTER_MANGA,
+            activeFilter,
+            activeBg,
+            activeText,
+            providerClass,
+            kind,
+            appWidgetId,
+            baseRequestCode + 2
+        );
+    }
+
+    private static void bindFilterTab(
+        Context context,
+        RemoteViews rv,
+        int viewId,
+        String tabFilter,
+        String activeFilter,
+        int activeBg,
+        int activeText,
+        Class<?> providerClass,
+        String kind,
+        int appWidgetId,
+        int requestCode
+    ) {
+        boolean isActive = tabFilter.equals(activeFilter);
+        rv.setInt(
+            viewId,
+            "setBackgroundResource",
+            isActive ? activeBg : R.drawable.widget_tab_inactive
+        );
+        rv.setTextColor(
+            viewId,
+            isActive ? activeText : WidgetConstants.COLOR_TAB_INACTIVE_TEXT
+        );
+
+        Intent intent = new Intent(context.getApplicationContext(), providerClass);
+        intent.setAction(WidgetConstants.ACTION_SET_FILTER);
+        intent.setData(Uri.parse("anipulse://filter/" + kind + "/" + appWidgetId + "/" + tabFilter));
+        intent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId);
+        intent.putExtra(WidgetConstants.EXTRA_MEDIA_FILTER, tabFilter);
+
+        PendingIntent pi = PendingIntent.getBroadcast(
+            context.getApplicationContext(),
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+        rv.setOnClickPendingIntent(viewId, pi);
     }
 
     /**
@@ -151,7 +313,6 @@ public final class WidgetStore {
                     return false;
                 }
 
-                // Keep releases snapshot aligned too
                 JSONArray releases = snapshot.optJSONArray("releases");
                 if (releases != null) {
                     for (int i = 0; i < releases.length(); i++) {
@@ -170,7 +331,6 @@ public final class WidgetStore {
                     }
                 }
 
-                // Queue pending increment (coalesced by workId)
                 JSONArray pending = new JSONArray();
                 String rawPending = sp.getString(WidgetConstants.KEY_PENDING_INCREMENTS_JSON, null);
                 if (rawPending != null && !rawPending.isEmpty()) {
@@ -198,7 +358,7 @@ public final class WidgetStore {
                 sp.edit()
                     .putString(WidgetConstants.KEY_PAYLOAD_JSON, snapshot.toString())
                     .putString(WidgetConstants.KEY_PENDING_INCREMENTS_JSON, nextPending.toString())
-                    .commit();
+                    .apply();
                 return true;
             } catch (JSONException ex) {
                 return false;
@@ -214,7 +374,7 @@ public final class WidgetStore {
             if (raw == null || raw.isEmpty()) {
                 return new JSONArray();
             }
-            sp.edit().remove(WidgetConstants.KEY_PENDING_INCREMENTS_JSON).commit();
+            sp.edit().remove(WidgetConstants.KEY_PENDING_INCREMENTS_JSON).apply();
             try {
                 return new JSONArray(raw);
             } catch (JSONException ex) {
@@ -249,6 +409,28 @@ public final class WidgetStore {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
+    }
+
+    public static void refreshWidgetsForIncrement(Context context) {
+        if (context == null) return;
+        Context appCtx = context.getApplicationContext();
+        AppWidgetManager mgr = AppWidgetManager.getInstance(appCtx);
+        if (mgr == null) return;
+
+        int[] catchupIds = mgr.getAppWidgetIds(new ComponentName(appCtx, CatchupWidgetProvider.class));
+        if (catchupIds != null && catchupIds.length > 0) {
+            CatchupWidgetProvider.updateAll(appCtx, mgr, catchupIds);
+        }
+
+        int[] dashboardIds = mgr.getAppWidgetIds(new ComponentName(appCtx, DashboardWidgetProvider.class));
+        if (dashboardIds != null && dashboardIds.length > 0) {
+            DashboardWidgetProvider.updateAll(appCtx, mgr, dashboardIds);
+        }
+
+        int[] releaseIds = mgr.getAppWidgetIds(new ComponentName(appCtx, ReleasesWidgetProvider.class));
+        if (releaseIds != null && releaseIds.length > 0) {
+            ReleasesWidgetProvider.updateAll(appCtx, mgr, releaseIds);
+        }
     }
 
     public static void refreshAllWidgets(Context context) {

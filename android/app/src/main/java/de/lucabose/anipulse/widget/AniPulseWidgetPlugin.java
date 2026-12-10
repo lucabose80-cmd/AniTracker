@@ -13,6 +13,7 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 @CapacitorPlugin(name = "AniPulseWidget")
 public class AniPulseWidgetPlugin extends Plugin {
@@ -49,27 +50,43 @@ public class AniPulseWidgetPlugin extends Plugin {
 
     @PluginMethod
     public void updateSnapshot(PluginCall call) {
-        String payload = call.getString("payload");
+        final String payload = call.getString("payload");
         if (payload == null || payload.trim().isEmpty()) {
             call.reject("Missing widget payload");
             return;
         }
-        Context ctx = getContext();
-        WidgetStore.saveSnapshot(ctx, payload);
-        WidgetStore.refreshAllWidgets(ctx);
+        final Context appCtx = getContext().getApplicationContext();
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);
+
+        WidgetExecutors.WIDGET_IO.execute(() -> {
+            WidgetStore.saveSnapshot(appCtx, payload);
+            WidgetStore.refreshAllWidgets(appCtx);
+            try {
+                JSONObject snapshot = new JSONObject(payload);
+                WidgetCoverCache.prefetchCoversAsync(
+                    appCtx,
+                    snapshot,
+                    () -> WidgetStore.refreshAllWidgets(appCtx)
+                );
+            } catch (Exception ignored) {
+                // ignore malformed JSON during cover prefetch
+            }
+        });
     }
 
     @PluginMethod
     public void clearSnapshot(PluginCall call) {
-        Context ctx = getContext();
-        WidgetStore.clearSnapshot(ctx);
-        WidgetStore.refreshAllWidgets(ctx);
+        final Context appCtx = getContext().getApplicationContext();
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);
+
+        WidgetExecutors.WIDGET_IO.execute(() -> {
+            WidgetStore.clearSnapshot(appCtx);
+            WidgetStore.refreshAllWidgets(appCtx);
+        });
     }
 
     @PluginMethod

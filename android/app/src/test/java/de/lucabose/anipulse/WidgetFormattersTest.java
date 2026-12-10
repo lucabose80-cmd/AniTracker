@@ -8,6 +8,7 @@ import de.lucabose.anipulse.widget.WidgetFormatters;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 public class WidgetFormattersTest {
@@ -90,5 +91,43 @@ public class WidgetFormattersTest {
         long baseMs = 1_796_900_000_000L;
         assertTrue(WidgetFormatters.isSameDay(baseMs, baseMs + 60_000L, BERLIN));
         assertFalse(WidgetFormatters.isSameDay(baseMs, baseMs + 86_400_000L, BERLIN));
+    }
+
+    @Test
+    public void normalizeMediaFilterHandlesVariants() {
+        assertEquals("ALL", WidgetFormatters.normalizeMediaFilter(null));
+        assertEquals("ALL", WidgetFormatters.normalizeMediaFilter(""));
+        assertEquals("ALL", WidgetFormatters.normalizeMediaFilter("unknown"));
+        assertEquals("ANIME", WidgetFormatters.normalizeMediaFilter("anime"));
+        assertEquals("MANGA", WidgetFormatters.normalizeMediaFilter(" MANGA "));
+    }
+
+    @Test
+    public void matchesMediaFilterFiltersCleanly() {
+        assertTrue(WidgetFormatters.matchesMediaFilter("ANIME", "ALL"));
+        assertTrue(WidgetFormatters.matchesMediaFilter("MANGA", "ALL"));
+        assertTrue(WidgetFormatters.matchesMediaFilter("ANIME", "ANIME"));
+        assertTrue(WidgetFormatters.matchesMediaFilter(null, "ANIME"));
+        assertFalse(WidgetFormatters.matchesMediaFilter("MANGA", "ANIME"));
+        assertFalse(WidgetFormatters.matchesMediaFilter(null, "MANGA"));
+        assertTrue(WidgetFormatters.matchesMediaFilter("manga", "MANGA"));
+    }
+
+    @Test
+    public void sanitizeFileKeyStripsUnsafeChars() {
+        assertEquals("16498", WidgetFormatters.sanitizeFileKey("16498"));
+        assertEquals("___foo_bar", WidgetFormatters.sanitizeFileKey("../foo/bar"));
+        assertEquals("unknown", WidgetFormatters.sanitizeFileKey(null));
+        assertEquals("unknown", WidgetFormatters.sanitizeFileKey("   "));
+    }
+
+    @Test
+    public void stableIdFromKeyIsDeterministicAndPositive() {
+        long id1 = WidgetFormatters.stableIdFromKey("rev_abc_0");
+        long id2 = WidgetFormatters.stableIdFromKey("rev_abc_0");
+        long id3 = WidgetFormatters.stableIdFromKey("rev_abc_1");
+        assertTrue(id1 > 0L);
+        assertEquals(id1, id2);
+        assertNotEquals(id1, id3);
     }
 }

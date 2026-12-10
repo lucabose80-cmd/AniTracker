@@ -9,6 +9,58 @@ import java.util.TimeZone;
 public final class WidgetFormatters {
     private WidgetFormatters() {}
 
+    public static String normalizeMediaFilter(String raw) {
+        if (raw == null) {
+            return WidgetConstants.FILTER_ALL;
+        }
+        String trimmed = raw.trim();
+        if (WidgetConstants.FILTER_ANIME.equalsIgnoreCase(trimmed)) {
+            return WidgetConstants.FILTER_ANIME;
+        }
+        if (WidgetConstants.FILTER_MANGA.equalsIgnoreCase(trimmed)) {
+            return WidgetConstants.FILTER_MANGA;
+        }
+        return WidgetConstants.FILTER_ALL;
+    }
+
+    public static boolean matchesMediaFilter(String itemMediaType, String filter) {
+        String normFilter = normalizeMediaFilter(filter);
+        if (WidgetConstants.FILTER_ALL.equals(normFilter)) {
+            return true;
+        }
+        String normalizedType = (itemMediaType != null
+            && WidgetConstants.FILTER_MANGA.equalsIgnoreCase(itemMediaType.trim()))
+            ? WidgetConstants.FILTER_MANGA
+            : WidgetConstants.FILTER_ANIME;
+        return normFilter.equals(normalizedType);
+    }
+
+    public static String sanitizeFileKey(String raw) {
+        if (raw == null) {
+            return "unknown";
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) {
+            return "unknown";
+        }
+        String sanitized = trimmed.replaceAll("[^a-zA-Z0-9_-]", "_");
+        if (sanitized.isEmpty()) {
+            return "unknown";
+        }
+        return sanitized.length() > 64 ? sanitized.substring(0, 64) : sanitized;
+    }
+
+    public static long stableIdFromKey(String key) {
+        String src = key != null ? key : "";
+        long hash = 0xcbf29ce484222325L;
+        for (int i = 0; i < src.length(); i++) {
+            hash ^= src.charAt(i);
+            hash *= 0x100000001b3L;
+        }
+        long positive = hash & 0x7fffffffffffffffL;
+        return positive == 0L ? 1L : positive;
+    }
+
     public static String formatReleaseTimeLabel(
         long airingAtSec,
         long nowMs,

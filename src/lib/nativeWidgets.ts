@@ -6,6 +6,7 @@ import { toast } from "@/lib/ui-feedback";
 import { getAniListTitle, type AniListMedia } from "@/types/anilist";
 import type {
   ActivityFeed,
+  EpisodeFeedback,
   InAppNotification,
   UserProfile,
   UserWork,
@@ -22,6 +23,7 @@ import {
   getNativeFsSnapshotData,
   getNativeOutboxJobs,
   getPendingOfflineActivities,
+  getPendingOfflineFeedback,
   isOfflinePendingId,
 } from "@/lib/nativeOffline";
 
@@ -76,7 +78,9 @@ function getWidgetPlugin(): AniPulseWidgetPluginInterface | null {
 }
 
 let syncDebouncedTimer: ReturnType<typeof setTimeout> | null = null;
+let syncIdleCallbackId: number | null = null;
 let lastSyncPromise: Promise<boolean> = Promise.resolve(false);
+let lastPushedPayloadCore: string | null = null;
 
 export function sanitizeReviewPreview(text?: string | null): string {
   if (!text) return "";
@@ -121,6 +125,24 @@ function extractRatingFromText(text?: string): {
   return { ratingVal: num, ratingText };
 }
 
+function pickCoverUrl(media?: AniListMedia, fallback?: string): string {
+  const candidates = [
+    fallback,
+    media?.coverImage?.medium,
+    media?.coverImage?.large,
+    media?.coverImage?.extraLarge,
+  ];
+  for (const raw of candidates) {
+    if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (trimmed.startsWith("https://")) {
+        return trimmed;
+      }
+    }
+  }
+  return "";
+}
+
 function isSameLocalDay(aMs: number, bMs: number): boolean {
   const tz =
     (typeof Intl !== "undefined" &&
@@ -131,14 +153,16 @@ function isSameLocalDay(aMs: number, bMs: number): boolean {
   return a.year === b.year && a.month === b.month && a.day === b.day;
 }
 
-async function buildWidgetPayload(uid: string | null): Promise<string> {
+async function buildWidgetPayloadParts(uid: string | null): Promise<{
+  payload: string;
+  payloadCore: string;
+}> {
   const accentTheme = useAppStore.getState().accentTheme || "emerald";
   const nowMs = Date.now();
   const nowSec = Math.floor(nowMs / 1000);
 
   if (!uid) {
-    return JSON.stringify({
-      updatedAtMs: nowMs,
+    const coreObj = {
       loggedIn: false,
       userId: "",
       accentTheme,
@@ -152,7 +176,11 @@ async function buildWidgetPayload(uid: string | null): Promise<string> {
         unreadNotifications: 0,
         pendingOffline: 0,
       },
-    });
+    };
+    return {
+      payloadCore: JSON.stringify(coreObj),
+      payload: JSON.stringify({ updatedAtMs: nowMs, ...coreObj }),
+    };
   }
 
   const [
@@ -163,8 +191,10 @@ async function buildWidgetPayload(uid: string | null): Promise<string> {
     feed50,
     allProfiles,
     notifications,
+    allEpisodeFeedback,
     outboxJobs,
     pendingActivities,
+    pendingFeedback,
   ] = await Promise.all([
     getNativeFsSnapshotData<UserWork[]>(`fs:user_works:${uid}`),
     getNativeFsSnapshotData<Record<string, CalendarOverride>>(
@@ -175,8 +205,10 @@ async function buildWidgetPayload(uid: string | null): Promise<string> {
     getNativeFsSnapshotData<ActivityFeed[]>("fs:global_feed:50"),
     getNativeFsSnapshotData<UserProfile[]>("fs:all_profiles"),
     getNativeFsSnapshotData<InAppNotification[]>(`fs:notifications:${uid}`),
+    getNativeFsSnapshotData<EpisodeFeedback[]>("fs:all_episode_feedback:300"),
     getNativeOutboxJobs(),
     getPendingOfflineActivities(),
+    getPendingOfflineFeedback(),
   ]);
 
   const safeWorks = Array.isArray(userWorks) ? userWorks : [];
@@ -191,29 +223,56 @@ async function buildWidgetPayload(uid: string | null): Promise<string> {
     }
   }
 
-  const rawFeed = Array.isArray(feed60)
-    ? feed60
-    : Array.isArray(feed50)
-    ? feed50
-    : [];
-  const seenActivityIds = new Set(
-    pendingActivities.map((a) => a.activity_id)
-  );
-  const combinedFeed = [
-    ...pendingActivities,
-    ...rawFeed.filter((a) => !seenActivityIds.has(a.activity_id)),
-  ].filter(
-    (act) =>
-      act.action_type === "REVIEW_LIST" || act.action_type === "RATING"
-  );
+  // Merge pending offline activities + cached feed slices deduplicated by activity_id
+  const mergedFeedById = new Map<string, ActivityFeed>();
+  for (const act of pendingActivities) {
+    if (act?.activity_id) {
+      mergedFeedById.set(act.activity_id, act);
+    }
+  }
+  if (Array.isArray(feed60)) {
+    for (const act of feed60) {
+      if (act?.activity_id && !mergedFeedById.has(act.activity_id)) {
+        mergedFeedById.set(act.activity_id, act);
+      }
+    }
+  }
+  if (Array.isArray(feed50)) {
+    for (const act of feed50) {
+      if (act?.activity_id && !mergedFeedById.has(act.activity_id)) {
+        mergedFeedById.set(act.activity_id, act);
+      }
+    }
+  }
 
-  // Gather all media IDs referenced by active works & top reviews
+  const combinedFeed = Array.from(mergedFeedById.values()).filter(
+    (act) => act.action_type === "REVIEW_LIST" || act.action_type === "RATING"
+  );
+  const seenFeedActivityIds = new Set(combinedFeed.map((a) => a.activity_id));
+
+  // Deduplicate standalone episode_feedback (exclude items belonging to already-represented REVIEW_LIST activities)
+  const standaloneFeedbackById = new Map<string, EpisodeFeedback>();
+  for (const fb of [
+    ...pendingFeedback,
+    ...(Array.isArray(allEpisodeFeedback) ? allEpisodeFeedback : []),
+  ]) {
+    if (!fb?.feedback_id || standaloneFeedbackById.has(fb.feedback_id)) {
+      continue;
+    }
+    if (fb.activity_id && seenFeedActivityIds.has(fb.activity_id)) {
+      continue;
+    }
+    standaloneFeedbackById.set(fb.feedback_id, fb);
+  }
+  const standaloneFeedback = Array.from(standaloneFeedbackById.values());
+
+  // Gather all media IDs referenced by user works, feed activities, and standalone feedback
   const mediaIdSet = new Set<number>();
   safeWorks.forEach((w) => {
     const id = parseInt(w.work_id, 10);
     if (!Number.isNaN(id) && id > 0) mediaIdSet.add(id);
   });
-  combinedFeed.slice(0, 20).forEach((act) => {
+  combinedFeed.forEach((act) => {
     if (act.work_id) {
       const id = parseInt(act.work_id, 10);
       if (!Number.isNaN(id) && id > 0) mediaIdSet.add(id);
@@ -222,6 +281,12 @@ async function buildWidgetPayload(uid: string | null): Promise<string> {
       const id = parseInt(it.work_id, 10);
       if (!Number.isNaN(id) && id > 0) mediaIdSet.add(id);
     });
+  });
+  standaloneFeedback.forEach((fb) => {
+    if (fb.work_id) {
+      const id = parseInt(fb.work_id, 10);
+      if (!Number.isNaN(id) && id > 0) mediaIdSet.add(id);
+    }
   });
 
   const cachedMediaList = await getNativeCachedMediaMany(
@@ -246,6 +311,7 @@ async function buildWidgetPayload(uid: string | null): Promise<string> {
     workId: string;
     title: string;
     mediaType: "ANIME" | "MANGA";
+    coverUrl: string;
     episodeNumber: number;
     currentEpisode: number;
     availableEpisodes: number;
@@ -260,6 +326,7 @@ async function buildWidgetPayload(uid: string | null): Promise<string> {
     workId: string;
     title: string;
     mediaType: "ANIME" | "MANGA";
+    coverUrl: string;
     currentEpisode: number;
     availableEpisodes: number;
     maxAllowedProgress: number;
@@ -281,6 +348,7 @@ async function buildWidgetPayload(uid: string | null): Promise<string> {
       : `Werk #${w.work_id}`;
     const mediaType: "ANIME" | "MANGA" =
       media?.type === "MANGA" ? "MANGA" : "ANIME";
+    const coverUrl = pickCoverUrl(media);
 
     if (media) {
       const info = computeWorkReleaseInfo({
@@ -307,6 +375,7 @@ async function buildWidgetPayload(uid: string | null): Promise<string> {
           workId: w.work_id,
           title,
           mediaType,
+          coverUrl,
           episodeNumber: info.nextEpisodeNumber,
           currentEpisode: currentEp,
           availableEpisodes: info.availableEpisodes,
@@ -322,6 +391,7 @@ async function buildWidgetPayload(uid: string | null): Promise<string> {
         workId: w.work_id,
         title,
         mediaType,
+        coverUrl,
         currentEpisode: currentEp,
         availableEpisodes: info.availableEpisodes,
         maxAllowedProgress: info.maxAllowedProgress ?? -1,
@@ -334,6 +404,7 @@ async function buildWidgetPayload(uid: string | null): Promise<string> {
         workId: w.work_id,
         title,
         mediaType,
+        coverUrl,
         currentEpisode: currentEp,
         availableEpisodes: 0,
         maxAllowedProgress:
@@ -345,11 +416,18 @@ async function buildWidgetPayload(uid: string | null): Promise<string> {
     }
   }
 
-  releases.sort((a, b) => a.airingAtSec - b.airingAtSec);
-  const topReleases = releases.slice(0, 12);
+  releases.sort((a, b) => {
+    if (a.airingAtSec !== b.airingAtSec) {
+      return a.airingAtSec - b.airingAtSec;
+    }
+    const titleCmp = a.title.localeCompare(b.title);
+    if (titleCmp !== 0) return titleCmp;
+    return a.workId.localeCompare(b.workId);
+  });
+  const topReleases = releases.slice(0, 40);
 
   catchupCandidates.sort((a, b) => {
-    if (a.behindCount > 0 !== (b.behindCount > 0)) {
+    if ((a.behindCount > 0) !== (b.behindCount > 0)) {
       return a.behindCount > 0 ? -1 : 1;
     }
     if (a.behindCount !== b.behindCount) {
@@ -358,88 +436,201 @@ async function buildWidgetPayload(uid: string | null): Promise<string> {
     if (a.priorityTier !== b.priorityTier) {
       return a.priorityTier - b.priorityTier;
     }
-    return b.updatedAt - a.updatedAt;
+    if (b.updatedAt !== a.updatedAt) {
+      return b.updatedAt - a.updatedAt;
+    }
+    return a.workId.localeCompare(b.workId);
   });
-  const topCatchup = catchupCandidates.slice(0, 5);
+  const topCatchup = catchupCandidates.slice(0, 40);
 
-  // 2. Build Reviews list (top 10)
-  const reviews = combinedFeed.slice(0, 10).map((act) => {
+  // 2. Build unified, complete, strictly chronological Reviews & Feedback entries
+  const reviewEntries: Array<{
+    entryId: string;
+    activityId: string;
+    route: string;
+    authorName: string;
+    workId: string;
+    workTitle: string;
+    mediaType: "ANIME" | "MANGA";
+    coverUrl: string;
+    episodeLabel: string;
+    ratingVal: number;
+    ratingText: string;
+    text: string;
+    timestampMs: number;
+    itemIndex: number;
+    commentsCount: number;
+    isPendingOffline: boolean;
+  }> = [];
+
+  for (const act of combinedFeed) {
     const profile = profileMap[act.user_id];
     const authorName =
       act.user_id === uid
         ? profile?.username || "Du"
         : profile?.username || "Nutzer";
     const parsedTs = Date.parse(act.timestamp);
-    const timestampMs = Number.isNaN(parsedTs) ? nowMs : parsedTs;
+    const timestampMs = Number.isNaN(parsedTs) ? 0 : parsedTs;
+    const isPending = isOfflinePendingId(act.activity_id);
+    const commentsCount =
+      typeof act.comments_count === "number" ? act.comments_count : 0;
 
     if (
       act.action_type === "REVIEW_LIST" &&
       Array.isArray(act.review_items) &&
       act.review_items.length > 0
     ) {
-      const firstItem = act.review_items[0];
-      const media = mediaMap[firstItem.work_id];
-      const workTitle =
-        firstItem.work_title ||
-        (media ? getAniListTitle(media, `Werk #${firstItem.work_id}`) : "");
-      const episodeLabel = formatEpisodeBadgeShort(firstItem);
-      const ratingVal =
-        typeof firstItem.rating === "number" ? firstItem.rating : -1;
-      const ratingText = ratingVal > 0 ? String(ratingVal) : "";
-      const rawPreview = firstItem.text?.trim()
-        ? firstItem.text
-        : act.text || "";
+      for (let idx = 0; idx < act.review_items.length; idx++) {
+        const item = act.review_items[idx];
+        const media = mediaMap[item.work_id];
+        const workTitle =
+          item.work_title ||
+          (media ? getAniListTitle(media, `Werk #${item.work_id}`) : "");
+        const mediaType: "ANIME" | "MANGA" =
+          item.media_type === "MANGA"
+            ? "MANGA"
+            : item.media_type === "ANIME"
+            ? "ANIME"
+            : media?.type === "MANGA"
+            ? "MANGA"
+            : "ANIME";
+        const episodeLabel = formatEpisodeBadgeShort({
+          ...item,
+          media_type: mediaType,
+        });
+        const ratingVal =
+          typeof item.rating === "number" ? item.rating : -1;
+        const ratingText = ratingVal > 0 ? String(ratingVal) : "";
+        const rawPreview = item.text?.trim()
+          ? item.text
+          : act.text || "";
 
-      return {
-        activityId: act.activity_id,
-        authorName,
-        workId: firstItem.work_id,
-        workTitle,
-        episodeLabel,
-        ratingVal,
-        ratingText,
-        text: sanitizeReviewPreview(rawPreview),
-        timestampMs,
-        extraItemsCount: Math.max(0, act.review_items.length - 1),
-        isPendingOffline: isOfflinePendingId(act.activity_id),
-      };
+        reviewEntries.push({
+          entryId: `${act.activity_id}:${idx}`,
+          activityId: act.activity_id,
+          route: `/?activity_id=${encodeURIComponent(act.activity_id)}`,
+          authorName,
+          workId: item.work_id || "",
+          workTitle,
+          mediaType,
+          coverUrl: pickCoverUrl(media, item.work_cover),
+          episodeLabel,
+          ratingVal,
+          ratingText,
+          text: sanitizeReviewPreview(rawPreview),
+          timestampMs,
+          itemIndex: idx,
+          commentsCount,
+          isPendingOffline: isPending,
+        });
+      }
+      continue;
     }
 
-    const media = act.work_id ? mediaMap[act.work_id] : undefined;
-    const workTitle = media
-      ? getAniListTitle(media, `Werk #${act.work_id}`)
-      : act.work_id
-      ? `Werk #${act.work_id}`
-      : "Bewertung";
-    const parsedRating = extractRatingFromText(act.text);
-    const previewRaw = act.details?.trim() ? act.details : act.text || "";
+    if (act.action_type === "RATING") {
+      const media = act.work_id ? mediaMap[act.work_id] : undefined;
+      const workTitle = media
+        ? getAniListTitle(media, `Werk #${act.work_id}`)
+        : act.work_id
+        ? `Werk #${act.work_id}`
+        : "Bewertung";
+      const mediaType: "ANIME" | "MANGA" =
+        media?.type === "MANGA" ? "MANGA" : "ANIME";
+      const parsedRating = extractRatingFromText(act.text);
+      const previewRaw = act.details?.trim() ? act.details : act.text || "";
 
-    return {
-      activityId: act.activity_id,
+      reviewEntries.push({
+        entryId: `${act.activity_id}:rating`,
+        activityId: act.activity_id,
+        route: `/?activity_id=${encodeURIComponent(act.activity_id)}`,
+        authorName,
+        workId: act.work_id || "",
+        workTitle,
+        mediaType,
+        coverUrl: pickCoverUrl(media),
+        episodeLabel: "Bewertung",
+        ratingVal: parsedRating ? parsedRating.ratingVal : -1,
+        ratingText: parsedRating ? parsedRating.ratingText : "",
+        text: sanitizeReviewPreview(previewRaw),
+        timestampMs,
+        itemIndex: 0,
+        commentsCount,
+        isPendingOffline: isPending,
+      });
+    }
+  }
+
+  for (const fb of standaloneFeedback) {
+    const profile = profileMap[fb.user_id];
+    const authorName =
+      fb.user_id === uid
+        ? profile?.username || "Du"
+        : profile?.username || "Nutzer";
+    const parsedTs = Date.parse(fb.timestamp);
+    const timestampMs = Number.isNaN(parsedTs) ? 0 : parsedTs;
+    const media = fb.work_id ? mediaMap[fb.work_id] : undefined;
+    const mediaType: "ANIME" | "MANGA" =
+      fb.media_type === "MANGA"
+        ? "MANGA"
+        : media?.type === "MANGA"
+        ? "MANGA"
+        : "ANIME";
+    const workTitle = media
+      ? getAniListTitle(media, `Werk #${fb.work_id}`)
+      : fb.work_id
+      ? `Werk #${fb.work_id}`
+      : "Feedback";
+    const ratingVal = typeof fb.rating === "number" ? fb.rating : -1;
+    const ratingText = ratingVal > 0 ? String(ratingVal) : "";
+
+    reviewEntries.push({
+      entryId: `fb:${fb.feedback_id}`,
+      activityId: fb.activity_id || "",
+      route: fb.work_id ? `/work?id=${encodeURIComponent(fb.work_id)}` : "/",
       authorName,
-      workId: act.work_id || "",
+      workId: fb.work_id || "",
       workTitle,
-      episodeLabel: "Bewertung",
-      ratingVal: parsedRating ? parsedRating.ratingVal : -1,
-      ratingText: parsedRating ? parsedRating.ratingText : "",
-      text: sanitizeReviewPreview(previewRaw),
+      mediaType,
+      coverUrl: pickCoverUrl(media),
+      episodeLabel: formatEpisodeBadgeShort({
+        media_type: mediaType,
+        episode_num: fb.episode_num,
+        episode_end: fb.episode_end,
+        episodes: fb.episodes,
+      }),
+      ratingVal,
+      ratingText,
+      text: sanitizeReviewPreview(fb.text || ""),
       timestampMs,
-      extraItemsCount: 0,
-      isPendingOffline: isOfflinePendingId(act.activity_id),
-    };
+      itemIndex: 0,
+      commentsCount: 0,
+      isPendingOffline: isOfflinePendingId(fb.feedback_id),
+    });
+  }
+
+  reviewEntries.sort((a, b) => {
+    if (b.timestampMs !== a.timestampMs) {
+      return b.timestampMs - a.timestampMs;
+    }
+    if (a.activityId && a.activityId === b.activityId) {
+      if (a.itemIndex !== b.itemIndex) {
+        return a.itemIndex - b.itemIndex;
+      }
+    }
+    return a.entryId.localeCompare(b.entryId);
   });
+  const topReviews = reviewEntries.slice(0, 45);
 
   const unreadNotifications = Array.isArray(notifications)
     ? notifications.filter((n) => !n.read && !n.deleted).length
     : 0;
 
-  return JSON.stringify({
-    updatedAtMs: nowMs,
+  const coreObj = {
     loggedIn: true,
     userId: uid,
     accentTheme,
     releases: topReleases,
-    reviews,
+    reviews: topReviews,
     catchup: topCatchup,
     stats: {
       releasesToday,
@@ -448,11 +639,17 @@ async function buildWidgetPayload(uid: string | null): Promise<string> {
       unreadNotifications,
       pendingOffline: outboxJobs.length,
     },
-  });
+  };
+
+  return {
+    payloadCore: JSON.stringify(coreObj),
+    payload: JSON.stringify({ updatedAtMs: nowMs, ...coreObj }),
+  };
 }
 
 export async function syncNativeWidgetsFromCache(
-  userId?: string | null
+  userId?: string | null,
+  options?: { force?: boolean }
 ): Promise<boolean> {
   const plugin = getWidgetPlugin();
   if (!plugin) return false;
@@ -463,8 +660,12 @@ export async function syncNativeWidgetsFromCache(
       try {
         const uid =
           userId !== undefined ? userId : auth?.currentUser?.uid ?? null;
-        const payload = await buildWidgetPayload(uid);
+        const { payload, payloadCore } = await buildWidgetPayloadParts(uid);
+        if (!options?.force && payloadCore === lastPushedPayloadCore) {
+          return true;
+        }
         await plugin.updateSnapshot({ payload });
+        lastPushedPayloadCore = payloadCore;
         return true;
       } catch (err) {
         console.warn("Widget sync failed:", err);
@@ -480,14 +681,36 @@ export function syncNativeWidgetsDebounced(userId?: string | null): void {
   if (!isNativeApp() || typeof window === "undefined") return;
   if (syncDebouncedTimer) {
     clearTimeout(syncDebouncedTimer);
+    syncDebouncedTimer = null;
   }
+  const win = window as Window & {
+    requestIdleCallback?: (
+      cb: () => void,
+      opts?: { timeout?: number }
+    ) => number;
+    cancelIdleCallback?: (id: number) => void;
+  };
+  if (syncIdleCallbackId !== null && typeof win.cancelIdleCallback === "function") {
+    win.cancelIdleCallback(syncIdleCallbackId);
+    syncIdleCallbackId = null;
+  }
+
   syncDebouncedTimer = setTimeout(() => {
     syncDebouncedTimer = null;
-    syncNativeWidgetsFromCache(userId).catch(() => {});
-  }, 650);
+    const run = () => {
+      syncIdleCallbackId = null;
+      syncNativeWidgetsFromCache(userId).catch(() => {});
+    };
+    if (typeof win.requestIdleCallback === "function") {
+      syncIdleCallbackId = win.requestIdleCallback(run, { timeout: 2000 });
+    } else {
+      run();
+    }
+  }, 1500);
 }
 
 export async function clearNativeWidgets(): Promise<void> {
+  lastPushedPayloadCore = null;
   const plugin = getWidgetPlugin();
   if (!plugin) return;
   try {
@@ -538,7 +761,7 @@ export async function consumePendingWidgetIncrements(
           ? "Widget-Fortschritt übernommen (+1)"
           : `${applied} Widget-Fortschritte übernommen`
       );
-      await syncNativeWidgetsFromCache(userId);
+      await syncNativeWidgetsFromCache(userId, { force: true });
     }
 
     return applied;
