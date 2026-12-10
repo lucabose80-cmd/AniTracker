@@ -8,7 +8,11 @@ import {
   arrayUnion,
 } from "firebase/firestore";
 import { UserProfile } from "@/types/database";
-import { assertNativeOnlineWrite, isNativeOffline } from "@/lib/nativeOffline";
+import {
+  assertNativeOnlineWrite,
+  isNativeOffline,
+  withNativeOfflineRead,
+} from "@/lib/nativeOffline";
 
 export async function createUserProfile(
   uid: string,
@@ -37,31 +41,47 @@ export async function createUserProfile(
 
 export async function getUserProfile(uid: string): Promise<UserProfile | null> {
   if (!db) return null;
-  const docRef = doc(db, "users", uid);
-  const docSnap = await getDoc(docRef);
+  const firestore = db;
 
-  if (docSnap && docSnap.exists()) {
-    const data = docSnap.data() as UserProfile;
-    return {
-      ...data,
-      uid: data.uid || docSnap.id,
-    };
-  }
-  return null;
+  return withNativeOfflineRead(
+    `fs:user_profile:${uid}`,
+    async () => {
+      const docRef = doc(firestore, "users", uid);
+      const docSnap = await getDoc(docRef);
+
+      if (docSnap && docSnap.exists()) {
+        const data = docSnap.data() as UserProfile;
+        return {
+          ...data,
+          uid: data.uid || docSnap.id,
+        };
+      }
+      return null;
+    },
+    null
+  );
 }
 
 export async function getAllUserProfiles(): Promise<UserProfile[]> {
   if (!db) return [];
-  const snapshot = await getDocs(collection(db, "users"));
-  const profiles: UserProfile[] = [];
-  snapshot.forEach((docSnap) => {
-    const data = docSnap.data() as UserProfile;
-    profiles.push({
-      ...data,
-      uid: data.uid || docSnap.id,
-    });
-  });
-  return profiles;
+  const firestore = db;
+
+  return withNativeOfflineRead(
+    "fs:all_profiles",
+    async () => {
+      const snapshot = await getDocs(collection(firestore, "users"));
+      const profiles: UserProfile[] = [];
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data() as UserProfile;
+        profiles.push({
+          ...data,
+          uid: data.uid || docSnap.id,
+        });
+      });
+      return profiles;
+    },
+    []
+  );
 }
 
 export async function addToHistory(uid: string, workId: string) {

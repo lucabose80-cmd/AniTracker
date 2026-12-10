@@ -25,6 +25,7 @@ import {
   assertNativeOnlineWrite,
   isNativeOffline,
   notifyNativeOfflineReadOnly,
+  withNativeOfflineRead,
 } from "@/lib/nativeOffline";
 
 export async function createActivity(
@@ -139,21 +140,28 @@ export async function getGlobalFeed(
   limitCount: number = 50
 ): Promise<ActivityFeed[]> {
   if (!db) return [];
+  const firestore = db;
 
-  const feedRef = collection(db, "activity_feed");
-  const q = query(feedRef, orderBy("timestamp", "desc"), limit(limitCount));
+  return withNativeOfflineRead(
+    `fs:global_feed:${limitCount}`,
+    async () => {
+      const feedRef = collection(firestore, "activity_feed");
+      const q = query(feedRef, orderBy("timestamp", "desc"), limit(limitCount));
 
-  const snapshot = await getDocs(q);
-  const activities: ActivityFeed[] = [];
-  snapshot.forEach((docSnap) => {
-    const data = docSnap.data();
-    activities.push({
-      ...data,
-      activity_id: data.activity_id || docSnap.id,
-    } as ActivityFeed);
-  });
+      const snapshot = await getDocs(q);
+      const activities: ActivityFeed[] = [];
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data();
+        activities.push({
+          ...data,
+          activity_id: data.activity_id || docSnap.id,
+        } as ActivityFeed);
+      });
 
-  return activities;
+      return activities;
+    },
+    []
+  );
 }
 
 export async function deleteActivity(
@@ -343,18 +351,26 @@ export async function getActivityComments(
   activityId: string
 ): Promise<ActivityComment[]> {
   if (!db || !activityId) return [];
-  const commentsRef = collection(db, "activity_comments");
-  // Properly filter by activity_id in Firestore so >100 total comments never cause missing replies
-  const q = query(commentsRef, where("activity_id", "==", activityId));
-  const snapshot = await getDocs(q);
+  const firestore = db;
 
-  const comments: ActivityComment[] = [];
-  snapshot.forEach((docSnap) => {
-    comments.push(docSnap.data() as ActivityComment);
-  });
+  return withNativeOfflineRead(
+    `fs:activity_comments:${activityId}`,
+    async () => {
+      const commentsRef = collection(firestore, "activity_comments");
+      // Properly filter by activity_id in Firestore so >100 total comments never cause missing replies
+      const q = query(commentsRef, where("activity_id", "==", activityId));
+      const snapshot = await getDocs(q);
 
-  return comments.sort(
-    (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+      const comments: ActivityComment[] = [];
+      snapshot.forEach((docSnap) => {
+        comments.push(docSnap.data() as ActivityComment);
+      });
+
+      return comments.sort(
+        (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+      );
+    },
+    []
   );
 }
 
@@ -383,33 +399,41 @@ export async function getInAppNotifications(
   userId: string
 ): Promise<InAppNotification[]> {
   if (!db || !userId) return [];
+  const firestore = db;
+
   try {
-    const notifRef = collection(db, "notifications");
-    const q = query(notifRef, where("user_id", "==", userId));
-    const snap = await getDocs(q);
+    return await withNativeOfflineRead(
+      `fs:notifications:${userId}`,
+      async () => {
+        const notifRef = collection(firestore, "notifications");
+        const q = query(notifRef, where("user_id", "==", userId));
+        const snap = await getDocs(q);
 
-    const notifications: InAppNotification[] = [];
-    snap.forEach((d) => {
-      const data = d.data();
-      if (data.deleted === true) return;
-      if (
-        data.type === "NEW_EPISODE_THREAD" ||
-        data.type === "COMMENT_ON_THREAD"
-      ) {
-        return;
-      }
-      notifications.push({
-        ...data,
-        notification_id: d.id,
-      } as InAppNotification);
-    });
+        const notifications: InAppNotification[] = [];
+        snap.forEach((d) => {
+          const data = d.data();
+          if (data.deleted === true) return;
+          if (
+            data.type === "NEW_EPISODE_THREAD" ||
+            data.type === "COMMENT_ON_THREAD"
+          ) {
+            return;
+          }
+          notifications.push({
+            ...data,
+            notification_id: d.id,
+          } as InAppNotification);
+        });
 
-    return notifications
-      .sort(
-        (a, b) =>
-          new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-      )
-      .slice(0, 50);
+        return notifications
+          .sort(
+            (a, b) =>
+              new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+          )
+          .slice(0, 50);
+      },
+      []
+    );
   } catch (err) {
     console.error("Error in getInAppNotifications:", err);
     return [];

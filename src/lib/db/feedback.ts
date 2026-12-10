@@ -22,7 +22,7 @@ import {
 } from "@/types/database";
 import { getUserProfile } from "@/lib/db/users";
 import { apiUrl } from "@/lib/platform";
-import { assertNativeOnlineWrite } from "@/lib/nativeOffline";
+import { assertNativeOnlineWrite, withNativeOfflineRead } from "@/lib/nativeOffline";
 
 export function getReviewItemTargetEpisode(item: ReviewListItem): number {
   if (
@@ -595,17 +595,24 @@ export async function getAllEpisodeFeedback(
   limitCount: number = 300
 ): Promise<EpisodeFeedback[]> {
   if (!db) return [];
+  const firestore = db;
 
   try {
-    const feedbackCol = collection(db, "episode_feedback");
-    const q = query(feedbackCol, orderBy("timestamp", "desc"), limit(limitCount));
-    const snapshot = await getDocs(q);
+    return await withNativeOfflineRead(
+      `fs:all_episode_feedback:${limitCount}`,
+      async () => {
+        const feedbackCol = collection(firestore, "episode_feedback");
+        const q = query(feedbackCol, orderBy("timestamp", "desc"), limit(limitCount));
+        const snapshot = await getDocs(q);
 
-    const items: EpisodeFeedback[] = [];
-    snapshot.forEach((docSnap) => {
-      items.push(docSnap.data() as EpisodeFeedback);
-    });
-    return items;
+        const items: EpisodeFeedback[] = [];
+        snapshot.forEach((docSnap) => {
+          items.push(docSnap.data() as EpisodeFeedback);
+        });
+        return items;
+      },
+      []
+    );
   } catch (err) {
     console.error("Failed to fetch global episode feedback:", err);
     return [];
@@ -616,17 +623,24 @@ export async function getEpisodeFeedbackForWork(
   workId: string
 ): Promise<EpisodeFeedback[]> {
   if (!db) return [];
+  const firestore = db;
 
-  const feedbackCol = collection(db, "episode_feedback");
-  const q = query(feedbackCol, where("work_id", "==", workId));
-  const snapshot = await getDocs(q);
+  return withNativeOfflineRead(
+    `fs:work_episode_feedback:${workId}`,
+    async () => {
+      const feedbackCol = collection(firestore, "episode_feedback");
+      const q = query(feedbackCol, where("work_id", "==", workId));
+      const snapshot = await getDocs(q);
 
-  const items: EpisodeFeedback[] = [];
-  snapshot.forEach((docSnap) => {
-    items.push(docSnap.data() as EpisodeFeedback);
-  });
+      const items: EpisodeFeedback[] = [];
+      snapshot.forEach((docSnap) => {
+        items.push(docSnap.data() as EpisodeFeedback);
+      });
 
-  return items.sort(sortFeedbackDesc);
+      return items.sort(sortFeedbackDesc);
+    },
+    []
+  );
 }
 
 export async function getUserEpisodeRatingsForWork(

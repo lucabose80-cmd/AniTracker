@@ -36,6 +36,7 @@ import { useIsNativeApp, workHref, apiUrl } from "@/lib/platform";
 import {
   checkOtaUpdate,
   getInstalledOtaInfo,
+  runNativeConnectionDiagnostics,
 } from "@/lib/nativeBridge";
 import { AccountPasswordPanel } from "@/components/ui/AccountPasswordPanel";
 
@@ -108,6 +109,8 @@ export default function ProfilePage() {
   const [otaChecking, setOtaChecking] = useState(false);
   const [otaStatusText, setOtaStatusText] = useState<string | null>(null);
   const [otaStatusError, setOtaStatusError] = useState(false);
+  const [diagChecking, setDiagChecking] = useState(false);
+  const [diagText, setDiagText] = useState<string | null>(null);
 
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [editUsername, setEditUsername] = useState("");
@@ -292,6 +295,21 @@ export default function ProfilePage() {
       toast.error(msg);
     } finally {
       setOtaChecking(false);
+    }
+  };
+
+  const handleRunDiagnostics = async () => {
+    if (!nativeApp || diagChecking) return;
+    setDiagChecking(true);
+    try {
+      const result = await runNativeConnectionDiagnostics();
+      setDiagText(result);
+    } catch (err) {
+      setDiagText(
+        err instanceof Error ? `Diagnose-Fehler: ${err.message}` : "Diagnose fehlgeschlagen."
+      );
+    } finally {
+      setDiagChecking(false);
     }
   };
 
@@ -964,6 +982,25 @@ export default function ProfilePage() {
               {otaStatusText}
             </p>
           )}
+          <div className="mt-3 pt-3 border-t border-gray-800/80 flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={handleRunDiagnostics}
+              disabled={diagChecking}
+              className="self-start inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-surface-inset hover:bg-gray-800 px-3 py-1.5 text-[11px] font-semibold text-gray-200 transition disabled:opacity-50"
+            >
+              <RefreshCw
+                size={12}
+                className={diagChecking ? "animate-spin" : ""}
+              />
+              {diagChecking ? "Prüft Verbindung..." : "Verbindung prüfen"}
+            </button>
+            {diagText && (
+              <pre className="text-[11px] leading-relaxed whitespace-pre-wrap break-words rounded-xl border border-gray-800 bg-surface-inset px-3 py-2 text-gray-300 font-mono">
+                {diagText}
+              </pre>
+            )}
+          </div>
         </section>
       )}
 

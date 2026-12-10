@@ -10,7 +10,7 @@ import {
   FieldValue,
 } from "firebase/firestore";
 import { AniListDate, AniListMedia } from "@/types/anilist";
-import { assertNativeOnlineWrite } from "@/lib/nativeOffline";
+import { assertNativeOnlineWrite, withNativeOfflineRead } from "@/lib/nativeOffline";
 
 export interface CalendarOverride {
   work_id: string;
@@ -50,21 +50,28 @@ export async function getCalendarOverrides(): Promise<
   Record<string, CalendarOverride>
 > {
   if (!db) return {};
+  const firestore = db;
 
   try {
-    const overridesRef = collection(db, "calendar_overrides");
-    const snapshot = await getDocs(overridesRef);
+    return await withNativeOfflineRead(
+      "fs:calendar_overrides",
+      async () => {
+        const overridesRef = collection(firestore, "calendar_overrides");
+        const snapshot = await getDocs(overridesRef);
 
-    const overrides: Record<string, CalendarOverride> = {};
-    snapshot.forEach((docSnap) => {
-      const data = (docSnap.data() || {}) as CalendarOverride;
-      overrides[data.work_id || docSnap.id] = {
-        ...data,
-        work_id: data.work_id || docSnap.id,
-      };
-    });
+        const overrides: Record<string, CalendarOverride> = {};
+        snapshot.forEach((docSnap) => {
+          const data = (docSnap.data() || {}) as CalendarOverride;
+          overrides[data.work_id || docSnap.id] = {
+            ...data,
+            work_id: data.work_id || docSnap.id,
+          };
+        });
 
-    return overrides;
+        return overrides;
+      },
+      {}
+    );
   } catch (error) {
     console.error("Error fetching calendar overrides:", error);
     return {};
@@ -75,18 +82,25 @@ export async function getCalendarOverrideForWork(
   work_id: string
 ): Promise<CalendarOverride | null> {
   if (!db || !work_id?.trim()) return null;
+  const firestore = db;
+  const cleanId = work_id.trim();
 
   try {
-    const cleanId = work_id.trim();
-    const overrideRef = doc(db, "calendar_overrides", cleanId);
-    const snap = await getDoc(overrideRef);
-    if (!snap.exists()) return null;
+    return await withNativeOfflineRead(
+      `fs:calendar_override:${cleanId}`,
+      async () => {
+        const overrideRef = doc(firestore, "calendar_overrides", cleanId);
+        const snap = await getDoc(overrideRef);
+        if (!snap.exists()) return null;
 
-    const data = (snap.data() || {}) as CalendarOverride;
-    return {
-      ...data,
-      work_id: data.work_id || snap.id,
-    };
+        const data = (snap.data() || {}) as CalendarOverride;
+        return {
+          ...data,
+          work_id: data.work_id || snap.id,
+        };
+      },
+      null
+    );
   } catch (error) {
     console.error(`Error fetching calendar override for work ${work_id}:`, error);
     return null;

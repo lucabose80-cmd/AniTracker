@@ -11,7 +11,7 @@ import {
   getDocs,
 } from "firebase/firestore";
 import { UserWork } from "@/types/database";
-import { assertNativeOnlineWrite } from "@/lib/nativeOffline";
+import { assertNativeOnlineWrite, withNativeOfflineRead } from "@/lib/nativeOffline";
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
   const result: Record<string, unknown> = {};
@@ -72,33 +72,47 @@ export async function getUserWork(
   workId: string
 ): Promise<UserWork | null> {
   if (!db) return null;
+  const firestore = db;
 
-  const docId = `${userId}_${workId}`;
-  const docRef = doc(db, "user_works", docId);
-  const docSnap = await getDoc(docRef);
+  return withNativeOfflineRead(
+    `fs:user_work:${userId}:${workId}`,
+    async () => {
+      const docId = `${userId}_${workId}`;
+      const docRef = doc(firestore, "user_works", docId);
+      const docSnap = await getDoc(docRef);
 
-  if (docSnap.exists()) {
-    return docSnap.data() as UserWork;
-  }
+      if (docSnap.exists()) {
+        return docSnap.data() as UserWork;
+      }
 
-  return null;
+      return null;
+    },
+    null
+  );
 }
 
 // Holt alle Werke eines Users
 export async function getAllUserWorks(userId: string): Promise<UserWork[]> {
   if (!db) return [];
+  const firestore = db;
 
   try {
-    const worksRef = collection(db, "user_works");
-    const q = query(worksRef, where("user_id", "==", userId));
-    const querySnapshot = await getDocs(q);
+    return await withNativeOfflineRead(
+      `fs:user_works:${userId}`,
+      async () => {
+        const worksRef = collection(firestore, "user_works");
+        const q = query(worksRef, where("user_id", "==", userId));
+        const querySnapshot = await getDocs(q);
 
-    const works: UserWork[] = [];
-    querySnapshot.forEach((docSnap) => {
-      works.push(docSnap.data() as UserWork);
-    });
+        const works: UserWork[] = [];
+        querySnapshot.forEach((docSnap) => {
+          works.push(docSnap.data() as UserWork);
+        });
 
-    return works;
+        return works;
+      },
+      []
+    );
   } catch (error) {
     console.error("Fehler beim Laden der Bibliothek:", error);
     return [];
@@ -108,14 +122,22 @@ export async function getAllUserWorks(userId: string): Promise<UserWork[]> {
 // Holt alle Werke aller Nutzer (für Community-Markierungen in der Suche)
 export async function getAllCommunityWorks(): Promise<UserWork[]> {
   if (!db) return [];
+  const firestore = db;
+
   try {
-    const worksRef = collection(db, "user_works");
-    const snap = await getDocs(worksRef);
-    const works: UserWork[] = [];
-    snap.forEach((docSnap) => {
-      works.push(docSnap.data() as UserWork);
-    });
-    return works;
+    return await withNativeOfflineRead(
+      "fs:community_works",
+      async () => {
+        const worksRef = collection(firestore, "user_works");
+        const snap = await getDocs(worksRef);
+        const works: UserWork[] = [];
+        snap.forEach((docSnap) => {
+          works.push(docSnap.data() as UserWork);
+        });
+        return works;
+      },
+      []
+    );
   } catch (error) {
     console.error("Fehler beim Laden der Community-Werke:", error);
     return [];

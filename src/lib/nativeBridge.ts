@@ -2,8 +2,17 @@ import { App } from "@capacitor/app";
 import type { PluginListenerHandle } from "@capacitor/core";
 import { PushNotifications } from "@capacitor/push-notifications";
 import { CapacitorUpdater } from "@capgo/capacitor-updater";
-import { doc, setDoc, arrayUnion } from "firebase/firestore";
-import { db } from "@/lib/firebase";
+import {
+  collection,
+  doc,
+  getDocs,
+  limit,
+  query,
+  setDoc,
+  where,
+  arrayUnion,
+} from "firebase/firestore";
+import { auth, db } from "@/lib/firebase";
 import {
   PRODUCTION_BASE_URL,
   isNativeApp,
@@ -11,7 +20,7 @@ import {
 } from "@/lib/platform";
 import { CURRENT_APP_VERSION } from "@/lib/version";
 import { toast } from "@/lib/ui-feedback";
-import { isNativeOffline } from "@/lib/nativeOffline";
+import { getLastNativeReadError, isNativeOffline } from "@/lib/nativeOffline";
 
 const OTA_MANIFEST_URL = `${PRODUCTION_BASE_URL.replace(/\/+$/, "")}/ota-manifest.json`;
 const OTA_PENDING_VERSION_KEY = "anipulse_ota_pending_version";
@@ -497,4 +506,98 @@ export function initNativeLifecycle(): () => void {
     document.removeEventListener("visibilitychange", onVisibilityChange);
     window.removeEventListener("focus", onFocus);
   };
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(`${label} Timeout (${Math.round(ms / 1000)}s)`));
+    }, ms);
+    promise
+      .then((val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      })
+      .catch((err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
+export async function runNativeConnectionDiagnostics(): Promise<string> {
+  if (!isNativeApp()) {
+    return "Nur in der Android-App verfügbar.";
+  }
+
+  const online =
+    typeof navigator !== "undefined" ? navigator.onLine !== false : true;
+  const user = auth?.currentUser ?? null;
+  const loginInfo = user
+    ? `${user.email || "ohne E-Mail"} (${user.uid.slice(0, 6)}…)`
+    : "Nicht eingeloggt";
+
+  let firestoreStatus = "Nicht geprüft";
+  if (!online) {
+    firestoreStatus = "Offline";
+  } else if (!user) {
+    firestoreStatus = "Kein Login (anmelden für Nutzerdaten)";
+  } else {
+    try {
+      const snap = await withTimeout(
+        getDocs(
+          query(
+            collection(db, "user_works"),
+            where("user_id", "==", user.uid),
+            limit(500)
+          )
+        ),
+        8000,
+        "Firestore"
+      );
+      firestoreStatus = `OK (${snap.size} Werke)`;
+    } catch (err) {
+      firestoreStatus =
+        err instanceof Error ? `Fehler (${err.message})` : "Fehler";
+    }
+  }
+
+  let aniListStatus = "Nicht geprüft";
+  if (!online) {
+    aniListStatus = "Offline";
+  } else {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch("https://graphql.anilist.co", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({ query: "query { Media(id: 1) { id } }" }),
+        signal: controller.signal,
+      });
+      aniListStatus = res.ok ? "OK" : `HTTP ${res.status}`;
+    } catch (err) {
+      aniListStatus =
+        err instanceof Error ? `Fehler (${err.message})` : "Fehler";
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  const parts = [
+    `Netz: ${online ? "Online" : "Offline"}`,
+    `Login: ${loginInfo}`,
+    `Firestore: ${firestoreStatus}`,
+    `AniList: ${aniListStatus}`,
+  ];
+
+  const lastErr = getLastNativeReadError();
+  if (lastErr) {
+    parts.push(`Letzter Ladefehler: ${lastErr}`);
+  }
+
+  return parts.join("\n");
 }

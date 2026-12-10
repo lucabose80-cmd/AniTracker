@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect } from "react";
-import { disableNetwork, enableNetwork } from "firebase/firestore";
 import { useAppStore, applyAccentThemeToDocument } from "@/lib/store";
 import { auth, db } from "@/lib/firebase";
 import { syncExistingPushToken, setupOnMessage } from "@/lib/fcm";
@@ -47,20 +46,18 @@ export function ServiceWorkerManager() {
         .catch(console.warn);
     }
 
-    // Online/Offline Detection (Web stays unchanged; native app syncs Firestore network + reload)
+    // Online/Offline Detection (Web stays unchanged; native app reloads on offline -> online transition)
     let wasOffline = !navigator.onLine;
     const syncNativeNetworkState = (online: boolean, allowReload: boolean) => {
       setIsOnline(online);
       if (!nativeApp) return;
       if (online) {
-        enableNetwork(db).catch(() => {});
         if (wasOffline && allowReload) {
           useAppStore.getState().triggerReload();
         }
         wasOffline = false;
       } else {
         wasOffline = true;
-        disableNetwork(db).catch(() => {});
       }
     };
 

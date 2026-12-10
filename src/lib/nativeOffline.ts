@@ -49,8 +49,10 @@ export function assertNativeOnlineWrite(actionLabel?: string): void {
 
 const MEDIA_KEY = "anilist_media_v1";
 const QUERY_KEY = "anilist_queries_v1";
+const FS_SNAPSHOTS_KEY = "fs_snapshots_v1";
 const MAX_PERSISTED_MEDIA = 800;
 const MAX_PERSISTED_QUERIES = 120;
+const MAX_FS_SNAPSHOTS = 60;
 const FLUSH_DEBOUNCE_MS = 400;
 
 interface CachedMediaEntry {
@@ -59,6 +61,11 @@ interface CachedMediaEntry {
 }
 
 interface CachedQueryEntry {
+  data: unknown;
+  timestamp: number;
+}
+
+interface CachedFsEntry {
   data: unknown;
   timestamp: number;
 }
@@ -78,9 +85,16 @@ function getOfflineStore(): UseStore | null {
 
 const mediaMap = new Map<number, CachedMediaEntry>();
 const queryMap = new Map<string, CachedQueryEntry>();
+const fsMap = new Map<string, CachedFsEntry>();
 let hydrationPromise: Promise<void> | null = null;
 let mediaFlushTimer: ReturnType<typeof setTimeout> | null = null;
 let queryFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let fsFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let lastNativeReadError: string | null = null;
+
+export function getLastNativeReadError(): string | null {
+  return lastNativeReadError;
+}
 
 function ensureHydrated(): Promise<void> {
   if (!isNativeApp()) return Promise.resolve();
@@ -91,9 +105,10 @@ function ensureHydrated(): Promise<void> {
     if (!store) return;
 
     try {
-      const [storedMedia, storedQueries] = await Promise.all([
+      const [storedMedia, storedQueries, storedFs] = await Promise.all([
         get<unknown>(MEDIA_KEY, store).catch(() => undefined),
         get<unknown>(QUERY_KEY, store).catch(() => undefined),
+        get<unknown>(FS_SNAPSHOTS_KEY, store).catch(() => undefined),
       ]);
 
       if (Array.isArray(storedMedia)) {
@@ -128,6 +143,26 @@ function ensureHydrated(): Promise<void> {
             const val = entry[1] as CachedQueryEntry;
             if (!queryMap.has(entry[0])) {
               queryMap.set(entry[0], {
+                data: val.data,
+                timestamp: typeof val.timestamp === "number" ? val.timestamp : 0,
+              });
+            }
+          }
+        }
+      }
+
+      if (Array.isArray(storedFs)) {
+        for (const entry of storedFs) {
+          if (
+            Array.isArray(entry) &&
+            typeof entry[0] === "string" &&
+            entry[1] &&
+            typeof entry[1] === "object" &&
+            "data" in entry[1]
+          ) {
+            const val = entry[1] as CachedFsEntry;
+            if (!fsMap.has(entry[0])) {
+              fsMap.set(entry[0], {
                 data: val.data,
                 timestamp: typeof val.timestamp === "number" ? val.timestamp : 0,
               });
@@ -175,6 +210,61 @@ function scheduleQueryFlush(): void {
     if (!store) return;
     set(QUERY_KEY, Array.from(queryMap.entries()), store).catch(() => {});
   }, FLUSH_DEBOUNCE_MS);
+}
+
+function scheduleFsFlush(): void {
+  if (!isNativeApp() || fsFlushTimer) return;
+  fsFlushTimer = setTimeout(() => {
+    fsFlushTimer = null;
+    const store = getOfflineStore();
+    if (!store) return;
+    set(FS_SNAPSHOTS_KEY, Array.from(fsMap.entries()), store).catch(() => {});
+  }, FLUSH_DEBOUNCE_MS);
+}
+
+function setNativeFsSnapshot(cacheKey: string, data: unknown): void {
+  if (!isNativeApp() || !cacheKey || data === undefined || data === null) return;
+  const now = Date.now();
+  ensureHydrated()
+    .then(() => {
+      fsMap.set(cacheKey, { data, timestamp: now });
+      trimByTimestamp(fsMap, MAX_FS_SNAPSHOTS);
+      scheduleFsFlush();
+    })
+    .catch(() => {});
+}
+
+export async function withNativeOfflineRead<T>(
+  cacheKey: string,
+  fetcher: () => Promise<T>,
+  emptyFallback: T
+): Promise<T> {
+  if (!isNativeApp()) {
+    return fetcher();
+  }
+
+  if (isNativeOffline()) {
+    await ensureHydrated();
+    const cached = fsMap.get(cacheKey);
+    return cached !== undefined ? (cached.data as T) : emptyFallback;
+  }
+
+  try {
+    const result = await fetcher();
+    lastNativeReadError = null;
+    if (result !== null && result !== undefined) {
+      setNativeFsSnapshot(cacheKey, result);
+    }
+    return result;
+  } catch (err) {
+    lastNativeReadError = err instanceof Error ? err.message : String(err);
+    await ensureHydrated();
+    const cached = fsMap.get(cacheKey);
+    if (cached !== undefined) {
+      return cached.data as T;
+    }
+    throw err;
+  }
 }
 
 export async function getNativeCachedMedia(
