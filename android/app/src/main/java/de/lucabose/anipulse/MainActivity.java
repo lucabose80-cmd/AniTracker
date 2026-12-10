@@ -2,6 +2,7 @@ package de.lucabose.anipulse;
 
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.content.Context;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
@@ -17,11 +18,15 @@ import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.getcapacitor.BridgeActivity;
 
+import java.lang.reflect.Method;
+import java.util.List;
+
 public class MainActivity extends BridgeActivity {
     private static final String NOTIFICATION_CHANNEL_ID = "anipulse_default";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        ensureFirebaseAppInitialized();
         super.onCreate(savedInstanceState);
 
         int bgColor = Color.parseColor("#0f1115");
@@ -53,6 +58,46 @@ public class MainActivity extends BridgeActivity {
         }
 
         createDefaultNotificationChannel();
+    }
+
+    /**
+     * Prevents @capacitor-firebase/authentication from throwing IllegalStateException on launch
+     * when google-services.json was not yet included in an APK build. When google-services.json
+     * is present, FirebaseInitProvider has already populated FirebaseApp.getApps(context).
+     */
+    private void ensureFirebaseAppInitialized() {
+        try {
+            Context appCtx = getApplicationContext();
+            Class<?> firebaseAppClass = Class.forName("com.google.firebase.FirebaseApp");
+            Method getAppsMethod = firebaseAppClass.getMethod("getApps", Context.class);
+            List<?> apps = (List<?>) getAppsMethod.invoke(null, appCtx);
+            if (apps != null && !apps.isEmpty()) {
+                return;
+            }
+
+            Class<?> builderClass = Class.forName("com.google.firebase.FirebaseOptions$Builder");
+            Object builder = builderClass.getConstructor().newInstance();
+            builderClass.getMethod("setProjectId", String.class).invoke(builder, "anitracker-e6364");
+            builderClass.getMethod("setApplicationId", String.class).invoke(
+                builder,
+                "1:848563417624:android:0000000000000000000000"
+            );
+            builderClass.getMethod("setApiKey", String.class).invoke(
+                builder,
+                "AIzaSyD9J0wKxGWQGCx0jrjAiKa5rSM36iKu3gs"
+            );
+            builderClass.getMethod("setGcmSenderId", String.class).invoke(builder, "848563417624");
+            Object options = builderClass.getMethod("build").invoke(builder);
+
+            Class<?> optionsClass = Class.forName("com.google.firebase.FirebaseOptions");
+            firebaseAppClass.getMethod("initializeApp", Context.class, optionsClass).invoke(
+                null,
+                appCtx,
+                options
+            );
+        } catch (Throwable ignored) {
+            // Best-effort guard; Google Login & FCM will prompt for google-services.json if missing
+        }
     }
 
     @Override

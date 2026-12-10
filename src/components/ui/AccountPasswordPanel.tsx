@@ -22,6 +22,8 @@ import {
 } from "lucide-react";
 import { auth } from "@/lib/firebase";
 import { toast } from "@/lib/ui-feedback";
+import { isNativeApp } from "@/lib/platform";
+import { getNativeGoogleIdToken } from "@/lib/nativeBridge";
 
 interface AccountPasswordPanelProps {
   user: User;
@@ -50,6 +52,9 @@ function mapPasswordError(err: unknown): string {
     case "auth/cancelled-popup-request":
       return "Bestätigung wurde abgebrochen.";
     default:
+      if (!code && err instanceof Error && err.message) {
+        return err.message;
+      }
       return "Aktion fehlgeschlagen. Bitte versuche es erneut.";
   }
 }
@@ -116,7 +121,15 @@ export function AccountPasswordPanel({
             hasGoogleProvider &&
             allowGoogleReauth
           ) {
-            await reauthenticateWithPopup(user, new GoogleAuthProvider());
+            if (isNativeApp()) {
+              const idToken = await getNativeGoogleIdToken();
+              await reauthenticateWithCredential(
+                user,
+                GoogleAuthProvider.credential(idToken)
+              );
+            } else {
+              await reauthenticateWithPopup(user, new GoogleAuthProvider());
+            }
             await linkWithCredential(user, cred);
           } else {
             throw linkErr;

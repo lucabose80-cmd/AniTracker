@@ -45,6 +45,7 @@ import {
   checkOtaUpdate,
   getInstalledOtaInfo,
   runNativeConnectionDiagnostics,
+  signOutNativeGoogle,
 } from "@/lib/nativeBridge";
 import {
   cancelAllNativeReleaseNotifications,
@@ -212,6 +213,9 @@ export default function ProfilePage() {
   }, [nativeApp]);
 
   const handleLogout = async () => {
+    if (nativeApp) {
+      await signOutNativeGoogle();
+    }
     if (auth) {
       await signOut(auth);
       router.push("/login");
@@ -638,10 +642,7 @@ export default function ProfilePage() {
 
         {user ? (
           <>
-            <AccountPasswordPanel
-              user={user}
-              allowGoogleReauth={!nativeApp}
-            />
+            <AccountPasswordPanel user={user} />
             <button
               type="button"
               onClick={handleLogout}

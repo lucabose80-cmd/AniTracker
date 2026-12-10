@@ -322,12 +322,116 @@ export async function initOfflineFirstOtaUpdater(
   };
 }
 
+export function hasNativeGoogleServicesConfig(): boolean {
+  return process.env.NEXT_PUBLIC_HAS_NATIVE_GOOGLE_SERVICES !== "false";
+}
+
+function isNativeAuthCancelError(msg: string): boolean {
+  return /cancel|12501|abgebrochen|interrupted/i.test(msg);
+}
+
+function isNativeAuthConfigError(msg: string): boolean {
+  return /(?:WILL_BE_OVERRIDDEN|default_web_client_id|DEVELOPER_ERROR|ApiException:\s*10\b|status(?:Code)?[=:\s]+10\b|not enabled|provider is not enabled|Default FirebaseApp)/i.test(
+    msg
+  );
+}
+
+export async function getNativeGoogleIdToken(): Promise<string> {
+  if (!isNativeApp()) {
+    throw new Error("Nativer Google Login ist nur in der Android-App verfügbar.");
+  }
+  if (isNativeOffline()) {
+    throw new Error("Keine Internetverbindung. Google Login ist nur online möglich.");
+  }
+  if (!hasNativeGoogleServicesConfig()) {
+    throw new Error(
+      "Google Login ist in dieser APK noch nicht aktiv: Bitte zuerst google-services.json im GitHub Secret ANDROID_GOOGLE_SERVICES_JSON_BASE64 hinterlegen und eine neue APK bauen."
+    );
+  }
+
+  const { FirebaseAuthentication } = await import(
+    "@capacitor-firebase/authentication"
+  );
+
+  try {
+    let result;
+    try {
+      result = await FirebaseAuthentication.signInWithGoogle({
+        skipNativeAuth: true,
+        useCredentialManager: true,
+      });
+    } catch (firstErr) {
+      const firstMsg =
+        firstErr instanceof Error ? firstErr.message : String(firstErr ?? "");
+      if (isNativeAuthCancelError(firstMsg) || isNativeAuthConfigError(firstMsg)) {
+        throw firstErr;
+      }
+      result = await FirebaseAuthentication.signInWithGoogle({
+        skipNativeAuth: true,
+        useCredentialManager: false,
+      });
+    }
+
+    const idToken = result?.credential?.idToken;
+    if (!idToken) {
+      throw new Error("Google Login hat kein gültiges ID-Token geliefert.");
+    }
+    return idToken;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err ?? "");
+    if (isNativeAuthCancelError(msg)) {
+      const cancelErr = new Error("Anmeldung wurde abgebrochen.") as Error & {
+        code?: string;
+      };
+      cancelErr.code = "auth/popup-closed-by-user";
+      throw cancelErr;
+    }
+    if (/WILL_BE_OVERRIDDEN|default_web_client_id|Default FirebaseApp|google-services/i.test(msg)) {
+      throw new Error(
+        "Google Login ist noch nicht fertig eingerichtet (google-services.json fehlt im APK-Build)."
+      );
+    }
+    if (/DEVELOPER_ERROR|ApiException:\s*10\b|status(?:Code)?[=:\s]+10\b/i.test(msg)) {
+      throw new Error(
+        "Google Login abgelehnt — bitte SHA-1/SHA-256 in Firebase prüfen und google-services.json neu herunterladen."
+      );
+    }
+    if (/network|timeout|offline/i.test(msg)) {
+      const netErr = new Error(
+        "Keine Netzwerkverbindung. Bitte prüfe dein Internet."
+      ) as Error & { code?: string };
+      netErr.code = "auth/network-request-failed";
+      throw netErr;
+    }
+    throw new Error(
+      msg ? `Google Login fehlgeschlagen (${msg}).` : "Google Login fehlgeschlagen."
+    );
+  }
+}
+
+export async function signOutNativeGoogle(): Promise<void> {
+  if (!isNativeApp()) return;
+  try {
+    const { FirebaseAuthentication } = await import(
+      "@capacitor-firebase/authentication"
+    );
+    await FirebaseAuthentication.signOut();
+  } catch {
+    // ignore native credential cleanup errors
+  }
+}
+
 export async function requestNativePushToken(
   userId: string
 ): Promise<string | undefined> {
   if (!isNativeApp()) return undefined;
   if (isNativeOffline()) {
     throw new Error("Offline – Push-Registrierung erst wieder mit Internet möglich.");
+  }
+  if (!hasNativeGoogleServicesConfig()) {
+    throw new Error(
+      "Android-Push ist noch nicht konfiguriert (google-services.json fehlt im APK-Build — bitte GitHub Secret ANDROID_GOOGLE_SERVICES_JSON_BASE64 hinterlegen)."
+    );
   }
 
   let perm = await PushNotifications.checkPermissions();
@@ -406,7 +510,14 @@ export async function requestNativePushToken(
 export async function syncNativePushToken(
   userId: string
 ): Promise<string | null> {
-  if (!isNativeApp() || isNativeOffline() || !userId) return null;
+  if (
+    !isNativeApp() ||
+    isNativeOffline() ||
+    !hasNativeGoogleServicesConfig() ||
+    !userId
+  ) {
+    return null;
+  }
   try {
     const perm = await PushNotifications.checkPermissions();
     if (perm.receive !== "granted") return null;
