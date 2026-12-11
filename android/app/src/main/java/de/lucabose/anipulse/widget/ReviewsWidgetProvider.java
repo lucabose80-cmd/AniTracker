@@ -25,20 +25,40 @@ import de.lucabose.anipulse.R;
 public class ReviewsWidgetProvider extends AppWidgetProvider {
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (intent != null && WidgetConstants.ACTION_SET_FILTER.equals(intent.getAction())) {
-            int appWidgetId = intent.getIntExtra(
-                AppWidgetManager.EXTRA_APPWIDGET_ID,
-                AppWidgetManager.INVALID_APPWIDGET_ID
-            );
-            String filter = intent.getStringExtra(WidgetConstants.EXTRA_MEDIA_FILTER);
-            if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                WidgetStore.setMediaFilter(context, appWidgetId, filter);
-                AppWidgetManager mgr = AppWidgetManager.getInstance(context.getApplicationContext());
-                if (mgr != null) {
-                    updateSingle(context, mgr, appWidgetId, mgr.getAppWidgetOptions(appWidgetId));
+        if (intent != null) {
+            String action = intent.getAction();
+            if (WidgetConstants.ACTION_SET_FILTER.equals(action)) {
+                int appWidgetId = intent.getIntExtra(
+                    AppWidgetManager.EXTRA_APPWIDGET_ID,
+                    AppWidgetManager.INVALID_APPWIDGET_ID
+                );
+                String filter = intent.getStringExtra(WidgetConstants.EXTRA_MEDIA_FILTER);
+                if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                    WidgetStore.setMediaFilter(context, appWidgetId, filter);
+                    AppWidgetManager mgr = AppWidgetManager.getInstance(context.getApplicationContext());
+                    if (mgr != null) {
+                        updateSingle(context, mgr, appWidgetId, mgr.getAppWidgetOptions(appWidgetId));
+                    }
                 }
+                return;
             }
-            return;
+
+            if (WidgetConstants.ACTION_CYCLE_REVIEW_SORT.equals(action)) {
+                int appWidgetId = intent.getIntExtra(
+                    AppWidgetManager.EXTRA_APPWIDGET_ID,
+                    AppWidgetManager.INVALID_APPWIDGET_ID
+                );
+                if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                    String currentSort = WidgetStore.getReviewSort(context, appWidgetId);
+                    String nextSort = WidgetFormatters.nextReviewSort(currentSort);
+                    WidgetStore.setReviewSort(context, appWidgetId, nextSort);
+                    AppWidgetManager mgr = AppWidgetManager.getInstance(context.getApplicationContext());
+                    if (mgr != null) {
+                        updateSingle(context, mgr, appWidgetId, mgr.getAppWidgetOptions(appWidgetId));
+                    }
+                }
+                return;
+            }
         }
         super.onReceive(context, intent);
     }
@@ -86,25 +106,55 @@ public class ReviewsWidgetProvider extends AppWidgetProvider {
         JSONObject snapshot = WidgetStore.loadSnapshot(appCtx);
         boolean loggedIn = snapshot.optBoolean("loggedIn", false);
         String mediaFilter = WidgetStore.getMediaFilter(appCtx, appWidgetId);
-        List<JSONObject> filtered = WidgetStore.filterItems(snapshot.optJSONArray("reviews"), mediaFilter);
-        int count = filtered.size();
+        String sortMode = WidgetStore.getReviewSort(appCtx, appWidgetId);
+
+        List<JSONObject> byMedia = WidgetStore.filterItems(snapshot.optJSONArray("reviews"), mediaFilter);
+        List<JSONObject> sorted = WidgetStore.sortAndFilterReviews(byMedia, sortMode);
+        int count = sorted.size();
 
         int accentText = WidgetStore.getAccentTextColor(snapshot);
         int accentBtn = WidgetStore.getAccentButtonDrawable(snapshot);
+        int accentPill = WidgetStore.getAccentPillDrawable(snapshot);
+        int accentLight = WidgetStore.getAccentLightColor(snapshot);
 
         RemoteViews rv = new RemoteViews(appCtx.getPackageName(), R.layout.widget_reviews);
 
+        rv.setInt(R.id.widget_root, "setBackgroundResource", WidgetStore.getWidgetBgDrawable(snapshot));
         rv.setTextColor(R.id.widget_reviews_title_accent, accentText);
         rv.setInt(R.id.widget_reviews_compose_btn, "setBackgroundResource", accentBtn);
 
-        if (count > 0) {
+        if (loggedIn && count > 0) {
             rv.setViewVisibility(R.id.widget_reviews_count, View.VISIBLE);
             rv.setTextViewText(R.id.widget_reviews_count, String.valueOf(count));
-            rv.setInt(R.id.widget_reviews_count, "setBackgroundResource", WidgetStore.getAccentPillDrawable(snapshot));
-            rv.setTextColor(R.id.widget_reviews_count, WidgetStore.getAccentLightColor(snapshot));
+            rv.setInt(R.id.widget_reviews_count, "setBackgroundResource", accentPill);
+            rv.setTextColor(R.id.widget_reviews_count, accentLight);
         } else {
             rv.setViewVisibility(R.id.widget_reviews_count, View.GONE);
         }
+
+        boolean highlightSort = !WidgetConstants.SORT_NEWEST.equals(sortMode);
+        rv.setTextViewText(R.id.widget_reviews_sort_btn, WidgetFormatters.reviewSortLabel(sortMode));
+        rv.setInt(
+            R.id.widget_reviews_sort_btn,
+            "setBackgroundResource",
+            highlightSort ? accentPill : R.drawable.widget_tab_inactive
+        );
+        rv.setTextColor(
+            R.id.widget_reviews_sort_btn,
+            highlightSort ? accentLight : WidgetConstants.COLOR_TAB_INACTIVE_TEXT
+        );
+
+        Intent sortIntent = new Intent(appCtx, ReviewsWidgetProvider.class);
+        sortIntent.setAction(WidgetConstants.ACTION_CYCLE_REVIEW_SORT);
+        sortIntent.setData(Uri.parse("anipulse://sort/reviews/" + appWidgetId));
+        sortIntent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId);
+        PendingIntent sortPi = PendingIntent.getBroadcast(
+            appCtx,
+            20200 + appWidgetId,
+            sortIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+        rv.setOnClickPendingIntent(R.id.widget_reviews_sort_btn, sortPi);
 
         WidgetStore.bindFilterBar(
             appCtx,
@@ -113,12 +163,14 @@ public class ReviewsWidgetProvider extends AppWidgetProvider {
             ReviewsWidgetProvider.class,
             "reviews",
             appWidgetId,
-            20000 + appWidgetId * 4
+            20000 + appWidgetId * 8
         );
 
         String emptyText;
         if (!loggedIn) {
             emptyText = appCtx.getString(R.string.widget_login_prompt);
+        } else if (WidgetConstants.SORT_MINE.equals(sortMode)) {
+            emptyText = appCtx.getString(R.string.widget_reviews_empty_mine);
         } else if (!WidgetConstants.FILTER_ALL.equals(mediaFilter)) {
             emptyText = appCtx.getString(R.string.widget_reviews_empty_filtered);
         } else {
@@ -173,11 +225,11 @@ public class ReviewsWidgetProvider extends AppWidgetProvider {
                     .setHasStableIds(true)
                     .setViewTypeCount(1);
             Set<Long> usedIds = new HashSet<>();
-            int limit = Math.min(WidgetConstants.MAX_COLLECTION_ITEMS, filtered.size());
+            int limit = Math.min(WidgetConstants.MAX_COLLECTION_ITEMS, sorted.size());
             for (int i = 0; i < limit; i++) {
-                JSONObject item = filtered.get(i);
+                JSONObject item = sorted.get(i);
                 String entryId = item.optString("entryId", item.optString("activityId", String.valueOf(i)));
-                long stableId = WidgetStore.nextUniqueStableId("rev_" + entryId, usedIds);
+                long stableId = WidgetStore.nextUniqueStableId("rev_" + sortMode + "_" + entryId, usedIds);
                 builder.addItem(stableId, buildReviewItemViews(appCtx, item));
             }
             rv.setRemoteAdapter(R.id.widget_list_view, builder.build());
@@ -186,7 +238,7 @@ public class ReviewsWidgetProvider extends AppWidgetProvider {
             Intent serviceIntent = new Intent(appCtx, ReviewsWidgetService.class);
             serviceIntent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId);
             serviceIntent.setData(
-                Uri.parse("anipulse://adapter/reviews/" + appWidgetId + "/" + mediaFilter)
+                Uri.parse("anipulse://adapter/reviews/" + appWidgetId + "/" + mediaFilter + "/" + sortMode)
             );
             rv.setRemoteAdapter(R.id.widget_list_view, serviceIntent);
             appWidgetManager.updateAppWidget(appWidgetId, rv);

@@ -2,7 +2,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/widget_bg"
+    android:background="@drawable/widget_bg_emerald"
     android:orientation="vertical"
     android:padding="12dp">
 
@@ -24,9 +24,23 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="6dp"
             android:layout_weight="1"
+            android:maxLines="1"
             android:text="AniPulse · Reviews"
             android:textColor="#34D399"
             android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="22dp"
+            android:layout_marginEnd="5dp"
+            android:background="@drawable/widget_tab_inactive"
+            android:gravity="center"
+            android:paddingStart="7dp"
+            android:paddingEnd="7dp"
+            android:text="⇅ Neueste"
+            android:textColor="#9CA3AF"
+            android:textSize="10sp"
             android:textStyle="bold" />
 
         <TextView
@@ -100,6 +114,7 @@
             android:layout_marginEnd="8dp"
             android:background="@drawable/widget_cover_placeholder"
             android:contentDescription="@string/app_name"
+            android:scaleType="centerCrop"
             android:src="@mipmap/ic_launcher" />
 
         <LinearLayout

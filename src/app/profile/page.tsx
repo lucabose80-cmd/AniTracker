@@ -1342,7 +1342,7 @@ export default function ProfilePage() {
                   <span>Home-Screen Widgets</span>
                 </div>
                 <p className="text-[11px] text-gray-400 mt-0.5 leading-snug">
-                  4 Widgets für deinen Android-Startbildschirm (
+                  2 Widgets für deinen Android-Startbildschirm (
                   {widgetStatus?.total ?? 0} aktiv).
                 </p>
               </div>
@@ -1365,27 +1365,15 @@ export default function ProfilePage() {
                 [
                   {
                     kind: "releases" as const,
-                    label: "Releases",
-                    desc: "Kommende Folgen & Kapitel mit Countdown",
+                    label: "Releases & Folgen",
+                    desc: "Countdowns, offene Folgen & +1 direkt abhaken",
                     count: widgetStatus?.releases ?? 0,
                   },
                   {
                     kind: "reviews" as const,
                     label: "Reviews",
-                    desc: "Neueste Community-Reviews & Scores",
+                    desc: "Community-Reviews mit Sortierung & Filter",
                     count: widgetStatus?.reviews ?? 0,
-                  },
-                  {
-                    kind: "catchup" as const,
-                    label: "Offene Folgen (+1)",
-                    desc: "Direkt vom Startbildschirm abhaken",
-                    count: widgetStatus?.catchup ?? 0,
-                  },
-                  {
-                    kind: "dashboard" as const,
-                    label: "Cockpit",
-                    desc: "Nächster Release, Zahlen & Schnellzugriffe",
-                    count: widgetStatus?.dashboard ?? 0,
                   },
                 ] as const
               ).map((item) => (

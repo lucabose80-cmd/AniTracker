@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.widget.RemoteViews;
 import android.widget.RemoteViewsService;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -25,6 +26,7 @@ public class ReleasesWidgetService extends RemoteViewsService {
         private final List<JSONObject> items = new ArrayList<>();
         private final List<Long> stableIds = new ArrayList<>();
         private JSONObject snapshot = new JSONObject();
+        private String releasesMode = WidgetConstants.MODE_RELEASES;
 
         ReleasesFactory(Context context, Intent intent) {
             this.context = context.getApplicationContext();
@@ -42,15 +44,21 @@ public class ReleasesWidgetService extends RemoteViewsService {
             stableIds.clear();
             snapshot = WidgetStore.loadSnapshot(context);
             String mediaFilter = WidgetStore.getMediaFilter(context, appWidgetId);
-            List<JSONObject> filtered = WidgetStore.filterItems(snapshot.optJSONArray("releases"), mediaFilter);
+            releasesMode = WidgetStore.getReleasesMode(context, appWidgetId);
+            boolean isOpenMode = WidgetConstants.MODE_OPEN.equals(releasesMode);
+            JSONArray sourceArr = isOpenMode
+                ? snapshot.optJSONArray("catchup")
+                : snapshot.optJSONArray("releases");
+            List<JSONObject> filtered = WidgetStore.filterItems(sourceArr, mediaFilter);
             int limit = Math.min(WidgetConstants.MAX_COLLECTION_ITEMS, filtered.size());
             Set<Long> usedIds = new HashSet<>();
+            String prefix = isOpenMode ? "open_" : "rel_";
             for (int i = 0; i < limit; i++) {
                 JSONObject item = filtered.get(i);
                 items.add(item);
                 stableIds.add(
                     WidgetStore.nextUniqueStableId(
-                        "rel_" + item.optString("workId", String.valueOf(i)),
+                        prefix + item.optString("workId", String.valueOf(i)),
                         usedIds
                     )
                 );
@@ -73,7 +81,12 @@ public class ReleasesWidgetService extends RemoteViewsService {
             if (position < 0 || position >= items.size()) {
                 return null;
             }
-            return ReleasesWidgetProvider.buildReleaseItemViews(context, snapshot, items.get(position));
+            return ReleasesWidgetProvider.buildTrackerItemViews(
+                context,
+                snapshot,
+                items.get(position),
+                releasesMode
+            );
         }
 
         @Override

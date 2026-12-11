@@ -27,17 +27,11 @@ import {
   isOfflinePendingId,
 } from "@/lib/nativeOffline";
 
-export type AniPulseWidgetKind =
-  | "releases"
-  | "reviews"
-  | "catchup"
-  | "dashboard";
+export type AniPulseWidgetKind = "releases" | "reviews";
 
 export interface AniPulseWidgetStatus {
   releases: number;
   reviews: number;
-  catchup: number;
-  dashboard: number;
   total: number;
   pinSupported: boolean;
 }
@@ -315,6 +309,8 @@ async function buildWidgetPayloadParts(uid: string | null): Promise<{
     episodeNumber: number;
     currentEpisode: number;
     availableEpisodes: number;
+    maxAllowedProgress: number;
+    behindCount: number;
     airingAtSec: number;
     isFlexible: boolean;
     flexibleLabel: string;
@@ -327,10 +323,16 @@ async function buildWidgetPayloadParts(uid: string | null): Promise<{
     title: string;
     mediaType: "ANIME" | "MANGA";
     coverUrl: string;
+    episodeNumber: number;
     currentEpisode: number;
     availableEpisodes: number;
     maxAllowedProgress: number;
     behindCount: number;
+    airingAtSec: number;
+    isFlexible: boolean;
+    flexibleLabel: string;
+    isPaused: boolean;
+    isStaggeredDub: boolean;
     updatedAt: number;
     priorityTier: number;
   }> = [];
@@ -363,12 +365,21 @@ async function buildWidgetPayloadParts(uid: string | null): Promise<{
         totalOpenEpisodes += info.behindCount;
       }
 
-      if (
-        info.hasSchedule &&
-        info.airingAt &&
-        info.airingAt <= maxHorizonSec
-      ) {
-        if (isSameLocalDay(info.airingAt * 1000, nowMs)) {
+      const hasUpcomingSchedule = Boolean(
+        info.hasSchedule && info.airingAt && info.airingAt <= maxHorizonSec
+      );
+      const scheduleEpisodeNumber = hasUpcomingSchedule
+        ? info.nextEpisodeNumber
+        : 0;
+      const scheduleAiringAtSec =
+        hasUpcomingSchedule && info.airingAt ? info.airingAt : 0;
+      const scheduleFlexible = hasUpcomingSchedule ? info.isFlexible : false;
+      const scheduleFlexibleLabel = hasUpcomingSchedule
+        ? info.flexibleRangeLabel || ""
+        : "";
+
+      if (hasUpcomingSchedule && scheduleAiringAtSec > 0) {
+        if (isSameLocalDay(scheduleAiringAtSec * 1000, nowMs)) {
           releasesToday += 1;
         }
         releases.push({
@@ -376,12 +387,14 @@ async function buildWidgetPayloadParts(uid: string | null): Promise<{
           title,
           mediaType,
           coverUrl,
-          episodeNumber: info.nextEpisodeNumber,
+          episodeNumber: scheduleEpisodeNumber,
           currentEpisode: currentEp,
           availableEpisodes: info.availableEpisodes,
-          airingAtSec: info.airingAt,
-          isFlexible: info.isFlexible,
-          flexibleLabel: info.flexibleRangeLabel || "",
+          maxAllowedProgress: info.maxAllowedProgress ?? -1,
+          behindCount: info.behindCount,
+          airingAtSec: scheduleAiringAtSec,
+          isFlexible: scheduleFlexible,
+          flexibleLabel: scheduleFlexibleLabel,
           isPaused: info.isPaused,
           isStaggeredDub: info.isStaggeredDubEnding,
         });
@@ -392,10 +405,16 @@ async function buildWidgetPayloadParts(uid: string | null): Promise<{
         title,
         mediaType,
         coverUrl,
+        episodeNumber: scheduleEpisodeNumber,
         currentEpisode: currentEp,
         availableEpisodes: info.availableEpisodes,
         maxAllowedProgress: info.maxAllowedProgress ?? -1,
         behindCount: info.behindCount,
+        airingAtSec: scheduleAiringAtSec,
+        isFlexible: scheduleFlexible,
+        flexibleLabel: scheduleFlexibleLabel,
+        isPaused: info.isPaused,
+        isStaggeredDub: info.isStaggeredDubEnding,
         updatedAt: Number(w.updated_at) || 0,
         priorityTier: Number(w.priority_tier) || 3,
       });
@@ -405,11 +424,17 @@ async function buildWidgetPayloadParts(uid: string | null): Promise<{
         title,
         mediaType,
         coverUrl,
+        episodeNumber: 0,
         currentEpisode: currentEp,
         availableEpisodes: 0,
         maxAllowedProgress:
           w.manual_max_episode != null ? Number(w.manual_max_episode) : -1,
         behindCount: 0,
+        airingAtSec: 0,
+        isFlexible: false,
+        flexibleLabel: "",
+        isPaused: Boolean(pauseInfo?.paused),
+        isStaggeredDub: false,
         updatedAt: Number(w.updated_at) || 0,
         priorityTier: Number(w.priority_tier) || 3,
       });
@@ -449,6 +474,7 @@ async function buildWidgetPayloadParts(uid: string | null): Promise<{
     activityId: string;
     route: string;
     authorName: string;
+    isOwn: boolean;
     workId: string;
     workTitle: string;
     mediaType: "ANIME" | "MANGA";
@@ -465,10 +491,10 @@ async function buildWidgetPayloadParts(uid: string | null): Promise<{
 
   for (const act of combinedFeed) {
     const profile = profileMap[act.user_id];
-    const authorName =
-      act.user_id === uid
-        ? profile?.username || "Du"
-        : profile?.username || "Nutzer";
+    const isOwn = act.user_id === uid;
+    const authorName = isOwn
+      ? profile?.username || "Du"
+      : profile?.username || "Nutzer";
     const parsedTs = Date.parse(act.timestamp);
     const timestampMs = Number.isNaN(parsedTs) ? 0 : parsedTs;
     const isPending = isOfflinePendingId(act.activity_id);
@@ -510,6 +536,7 @@ async function buildWidgetPayloadParts(uid: string | null): Promise<{
           activityId: act.activity_id,
           route: `/?activity_id=${encodeURIComponent(act.activity_id)}`,
           authorName,
+          isOwn,
           workId: item.work_id || "",
           workTitle,
           mediaType,
@@ -544,6 +571,7 @@ async function buildWidgetPayloadParts(uid: string | null): Promise<{
         activityId: act.activity_id,
         route: `/?activity_id=${encodeURIComponent(act.activity_id)}`,
         authorName,
+        isOwn,
         workId: act.work_id || "",
         workTitle,
         mediaType,
@@ -562,10 +590,10 @@ async function buildWidgetPayloadParts(uid: string | null): Promise<{
 
   for (const fb of standaloneFeedback) {
     const profile = profileMap[fb.user_id];
-    const authorName =
-      fb.user_id === uid
-        ? profile?.username || "Du"
-        : profile?.username || "Nutzer";
+    const isOwn = fb.user_id === uid;
+    const authorName = isOwn
+      ? profile?.username || "Du"
+      : profile?.username || "Nutzer";
     const parsedTs = Date.parse(fb.timestamp);
     const timestampMs = Number.isNaN(parsedTs) ? 0 : parsedTs;
     const media = fb.work_id ? mediaMap[fb.work_id] : undefined;
@@ -588,6 +616,7 @@ async function buildWidgetPayloadParts(uid: string | null): Promise<{
       activityId: fb.activity_id || "",
       route: fb.work_id ? `/work?id=${encodeURIComponent(fb.work_id)}` : "/",
       authorName,
+      isOwn,
       workId: fb.work_id || "",
       workTitle,
       mediaType,

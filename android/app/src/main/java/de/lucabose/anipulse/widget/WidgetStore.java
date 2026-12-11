@@ -14,7 +14,9 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 import de.lucabose.anipulse.MainActivity;
@@ -95,6 +97,58 @@ public final class WidgetStore {
         }
     }
 
+    public static String getReleasesMode(Context context, int appWidgetId) {
+        if (context == null || appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
+            return WidgetConstants.MODE_RELEASES;
+        }
+        synchronized (LOCK) {
+            String raw = prefs(context).getString(
+                WidgetConstants.KEY_RELEASES_MODE_PREFIX + appWidgetId,
+                WidgetConstants.MODE_RELEASES
+            );
+            return WidgetFormatters.normalizeReleasesMode(raw);
+        }
+    }
+
+    public static void setReleasesMode(Context context, int appWidgetId, String mode) {
+        if (context == null || appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
+            return;
+        }
+        String normalized = WidgetFormatters.normalizeReleasesMode(mode);
+        synchronized (LOCK) {
+            prefs(context)
+                .edit()
+                .putString(WidgetConstants.KEY_RELEASES_MODE_PREFIX + appWidgetId, normalized)
+                .apply();
+        }
+    }
+
+    public static String getReviewSort(Context context, int appWidgetId) {
+        if (context == null || appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
+            return WidgetConstants.SORT_NEWEST;
+        }
+        synchronized (LOCK) {
+            String raw = prefs(context).getString(
+                WidgetConstants.KEY_REVIEW_SORT_PREFIX + appWidgetId,
+                WidgetConstants.SORT_NEWEST
+            );
+            return WidgetFormatters.normalizeReviewSort(raw);
+        }
+    }
+
+    public static void setReviewSort(Context context, int appWidgetId, String sortMode) {
+        if (context == null || appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
+            return;
+        }
+        String normalized = WidgetFormatters.normalizeReviewSort(sortMode);
+        synchronized (LOCK) {
+            prefs(context)
+                .edit()
+                .putString(WidgetConstants.KEY_REVIEW_SORT_PREFIX + appWidgetId, normalized)
+                .apply();
+        }
+    }
+
     public static void removeWidgetPrefs(Context context, int[] appWidgetIds) {
         if (context == null || appWidgetIds == null || appWidgetIds.length == 0) {
             return;
@@ -103,6 +157,8 @@ public final class WidgetStore {
             SharedPreferences.Editor editor = prefs(context).edit();
             for (int id : appWidgetIds) {
                 editor.remove(WidgetConstants.KEY_FILTER_PREFIX + id);
+                editor.remove(WidgetConstants.KEY_RELEASES_MODE_PREFIX + id);
+                editor.remove(WidgetConstants.KEY_REVIEW_SORT_PREFIX + id);
             }
             editor.apply();
         }
@@ -138,6 +194,12 @@ public final class WidgetStore {
             : R.drawable.widget_btn_emerald;
     }
 
+    public static int getWidgetBgDrawable(JSONObject snapshot) {
+        return isBlueAccent(snapshot)
+            ? R.drawable.widget_bg_blue
+            : R.drawable.widget_bg_emerald;
+    }
+
     public static List<JSONObject> filterItems(JSONArray source, String mediaFilter) {
         List<JSONObject> list = new ArrayList<>();
         if (source == null) {
@@ -153,6 +215,83 @@ public final class WidgetStore {
             }
         }
         return list;
+    }
+
+    public static List<JSONObject> sortAndFilterReviews(
+        List<JSONObject> filteredByMedia,
+        String sortMode
+    ) {
+        List<JSONObject> result = new ArrayList<>();
+        if (filteredByMedia == null || filteredByMedia.isEmpty()) {
+            return result;
+        }
+        String normSort = WidgetFormatters.normalizeReviewSort(sortMode);
+        if (WidgetConstants.SORT_MINE.equals(normSort)) {
+            for (JSONObject obj : filteredByMedia) {
+                if (obj != null && obj.optBoolean("isOwn", false)) {
+                    result.add(obj);
+                }
+            }
+        } else {
+            for (JSONObject obj : filteredByMedia) {
+                if (obj != null) {
+                    result.add(obj);
+                }
+            }
+        }
+
+        if (result.size() <= 1) {
+            return result;
+        }
+
+        Collections.sort(result, (a, b) -> {
+            if (WidgetConstants.SORT_RATING.equals(normSort)) {
+                double rA = a.optDouble("ratingVal", -1.0);
+                double rB = b.optDouble("ratingVal", -1.0);
+                boolean hasA = rA > 0.0;
+                boolean hasB = rB > 0.0;
+                if (hasA != hasB) {
+                    return hasA ? -1 : 1;
+                }
+                int ratingCmp = Double.compare(rB, rA);
+                if (ratingCmp != 0) {
+                    return ratingCmp;
+                }
+            } else if (WidgetConstants.SORT_WORK.equals(normSort)) {
+                String tA = a.optString("workTitle", "").trim();
+                String tB = b.optString("workTitle", "").trim();
+                boolean emptyA = tA.isEmpty();
+                boolean emptyB = tB.isEmpty();
+                if (emptyA != emptyB) {
+                    return emptyA ? 1 : -1;
+                }
+                int titleCmp = tA.toLowerCase(Locale.GERMAN)
+                    .compareTo(tB.toLowerCase(Locale.GERMAN));
+                if (titleCmp != 0) {
+                    return titleCmp;
+                }
+            }
+
+            long tsA = a.optLong("timestampMs", 0L);
+            long tsB = b.optLong("timestampMs", 0L);
+            if (tsB != tsA) {
+                return Long.compare(tsB, tsA);
+            }
+            String actA = a.optString("activityId", "");
+            String actB = b.optString("activityId", "");
+            if (!actA.isEmpty() && actA.equals(actB)) {
+                int idxA = a.optInt("itemIndex", 0);
+                int idxB = b.optInt("itemIndex", 0);
+                if (idxA != idxB) {
+                    return Integer.compare(idxA, idxB);
+                }
+            }
+            String idA = a.optString("entryId", actA);
+            String idB = b.optString("entryId", actB);
+            return idA.compareTo(idB);
+        });
+
+        return result;
     }
 
     public static long nextUniqueStableId(String key, Set<Long> used) {
@@ -257,8 +396,9 @@ public final class WidgetStore {
     }
 
     /**
-     * Optimistically increments currentEpisode for a work in the cached widget snapshot
-     * and enqueues the targetEpisode so the Capacitor WebView persists it to Firestore/Outbox.
+     * Optimistically increments currentEpisode for a work in both catchup & releases
+     * arrays of the cached widget snapshot and enqueues the targetEpisode so the
+     * Capacitor WebView persists it to Firestore/Outbox.
      */
     public static boolean incrementCatchupWork(Context context, String workId) {
         if (context == null || workId == null || workId.trim().isEmpty()) {
@@ -273,55 +413,45 @@ public final class WidgetStore {
             try {
                 JSONObject snapshot = new JSONObject(raw);
                 JSONArray catchup = snapshot.optJSONArray("catchup");
-                if (catchup == null) {
+                JSONArray releases = snapshot.optJSONArray("releases");
+                if (catchup == null && releases == null) {
                     return false;
                 }
 
                 String userId = snapshot.optString("userId", "");
-                int targetEpisode = -1;
-                int deltaOpen = 0;
-
-                for (int i = 0; i < catchup.length(); i++) {
-                    JSONObject item = catchup.optJSONObject(i);
-                    if (item == null || !workId.equals(item.optString("workId", ""))) {
-                        continue;
-                    }
-                    int currentEp = item.optInt("currentEpisode", 0);
-                    int maxAllowed = item.optInt("maxAllowedProgress", -1);
-                    int availableEps = item.optInt("availableEpisodes", 0);
-                    int behind = item.optInt("behindCount", 0);
-
-                    int nextEp = currentEp + 1;
-                    if (maxAllowed > 0 && nextEp > maxAllowed) {
-                        return false;
-                    }
-
-                    targetEpisode = nextEp;
-                    item.put("currentEpisode", nextEp);
-                    if (availableEps > 0) {
-                        int newBehind = Math.max(0, availableEps - nextEp);
-                        deltaOpen = Math.max(0, behind - newBehind);
-                        item.put("behindCount", newBehind);
-                    } else if (behind > 0) {
-                        deltaOpen = 1;
-                        item.put("behindCount", behind - 1);
-                    }
-                    break;
+                JSONObject sourceItem = findWorkItem(catchup, workId);
+                if (sourceItem == null) {
+                    sourceItem = findWorkItem(releases, workId);
                 }
-
-                if (targetEpisode < 0) {
+                if (sourceItem == null) {
                     return false;
                 }
 
-                JSONArray releases = snapshot.optJSONArray("releases");
-                if (releases != null) {
-                    for (int i = 0; i < releases.length(); i++) {
-                        JSONObject rel = releases.optJSONObject(i);
-                        if (rel != null && workId.equals(rel.optString("workId", ""))) {
-                            rel.put("currentEpisode", targetEpisode);
-                        }
-                    }
+                int currentEp = sourceItem.optInt("currentEpisode", 0);
+                int maxAllowed = sourceItem.optInt("maxAllowedProgress", -1);
+                int availableEps = sourceItem.optInt("availableEpisodes", 0);
+                int behind = sourceItem.optInt("behindCount", 0);
+
+                int nextEp = currentEp + 1;
+                if (maxAllowed > 0 && nextEp > maxAllowed) {
+                    return false;
                 }
+
+                int newBehind;
+                int deltaOpen;
+                if (availableEps > 0) {
+                    newBehind = Math.max(0, availableEps - nextEp);
+                    deltaOpen = Math.max(0, behind - newBehind);
+                } else if (behind > 0) {
+                    newBehind = behind - 1;
+                    deltaOpen = 1;
+                } else {
+                    newBehind = 0;
+                    deltaOpen = 0;
+                }
+
+                updateArrayWorkProgress(catchup, workId, nextEp, newBehind);
+                updateArrayWorkProgress(releases, workId, nextEp, newBehind);
 
                 if (deltaOpen > 0) {
                     JSONObject stats = snapshot.optJSONObject("stats");
@@ -351,7 +481,7 @@ public final class WidgetStore {
                 JSONObject newEntry = new JSONObject();
                 newEntry.put("workId", workId);
                 newEntry.put("userId", userId);
-                newEntry.put("targetEpisode", targetEpisode);
+                newEntry.put("targetEpisode", nextEp);
                 newEntry.put("updatedAtMs", System.currentTimeMillis());
                 nextPending.put(newEntry);
 
@@ -362,6 +492,33 @@ public final class WidgetStore {
                 return true;
             } catch (JSONException ex) {
                 return false;
+            }
+        }
+    }
+
+    private static JSONObject findWorkItem(JSONArray arr, String workId) {
+        if (arr == null) return null;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject obj = arr.optJSONObject(i);
+            if (obj != null && workId.equals(obj.optString("workId", ""))) {
+                return obj;
+            }
+        }
+        return null;
+    }
+
+    private static void updateArrayWorkProgress(
+        JSONArray arr,
+        String workId,
+        int targetEpisode,
+        int newBehind
+    ) throws JSONException {
+        if (arr == null) return;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject obj = arr.optJSONObject(i);
+            if (obj != null && workId.equals(obj.optString("workId", ""))) {
+                obj.put("currentEpisode", targetEpisode);
+                obj.put("behindCount", newBehind);
             }
         }
     }
@@ -417,16 +574,6 @@ public final class WidgetStore {
         AppWidgetManager mgr = AppWidgetManager.getInstance(appCtx);
         if (mgr == null) return;
 
-        int[] catchupIds = mgr.getAppWidgetIds(new ComponentName(appCtx, CatchupWidgetProvider.class));
-        if (catchupIds != null && catchupIds.length > 0) {
-            CatchupWidgetProvider.updateAll(appCtx, mgr, catchupIds);
-        }
-
-        int[] dashboardIds = mgr.getAppWidgetIds(new ComponentName(appCtx, DashboardWidgetProvider.class));
-        if (dashboardIds != null && dashboardIds.length > 0) {
-            DashboardWidgetProvider.updateAll(appCtx, mgr, dashboardIds);
-        }
-
         int[] releaseIds = mgr.getAppWidgetIds(new ComponentName(appCtx, ReleasesWidgetProvider.class));
         if (releaseIds != null && releaseIds.length > 0) {
             ReleasesWidgetProvider.updateAll(appCtx, mgr, releaseIds);
@@ -447,16 +594,6 @@ public final class WidgetStore {
         int[] reviewIds = mgr.getAppWidgetIds(new ComponentName(appCtx, ReviewsWidgetProvider.class));
         if (reviewIds != null && reviewIds.length > 0) {
             ReviewsWidgetProvider.updateAll(appCtx, mgr, reviewIds);
-        }
-
-        int[] catchupIds = mgr.getAppWidgetIds(new ComponentName(appCtx, CatchupWidgetProvider.class));
-        if (catchupIds != null && catchupIds.length > 0) {
-            CatchupWidgetProvider.updateAll(appCtx, mgr, catchupIds);
-        }
-
-        int[] dashboardIds = mgr.getAppWidgetIds(new ComponentName(appCtx, DashboardWidgetProvider.class));
-        if (dashboardIds != null && dashboardIds.length > 0) {
-            DashboardWidgetProvider.updateAll(appCtx, mgr, dashboardIds);
         }
     }
 }

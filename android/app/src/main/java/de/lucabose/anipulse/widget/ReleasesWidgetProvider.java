@@ -20,26 +20,72 @@ import java.util.List;
 import java.util.Set;
 import java.util.TimeZone;
 
-import de.lucabose.anipulse.MainActivity;
 import de.lucabose.anipulse.R;
 
 public class ReleasesWidgetProvider extends AppWidgetProvider {
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (intent != null && WidgetConstants.ACTION_SET_FILTER.equals(intent.getAction())) {
-            int appWidgetId = intent.getIntExtra(
-                AppWidgetManager.EXTRA_APPWIDGET_ID,
-                AppWidgetManager.INVALID_APPWIDGET_ID
-            );
-            String filter = intent.getStringExtra(WidgetConstants.EXTRA_MEDIA_FILTER);
-            if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                WidgetStore.setMediaFilter(context, appWidgetId, filter);
-                AppWidgetManager mgr = AppWidgetManager.getInstance(context.getApplicationContext());
-                if (mgr != null) {
-                    updateSingle(context, mgr, appWidgetId, mgr.getAppWidgetOptions(appWidgetId));
+        if (intent != null) {
+            String action = intent.getAction();
+            if (WidgetConstants.ACTION_SET_FILTER.equals(action)) {
+                int appWidgetId = intent.getIntExtra(
+                    AppWidgetManager.EXTRA_APPWIDGET_ID,
+                    AppWidgetManager.INVALID_APPWIDGET_ID
+                );
+                String filter = intent.getStringExtra(WidgetConstants.EXTRA_MEDIA_FILTER);
+                if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                    WidgetStore.setMediaFilter(context, appWidgetId, filter);
+                    AppWidgetManager mgr = AppWidgetManager.getInstance(context.getApplicationContext());
+                    if (mgr != null) {
+                        updateSingle(context, mgr, appWidgetId, mgr.getAppWidgetOptions(appWidgetId));
+                    }
                 }
+                return;
             }
-            return;
+
+            if (WidgetConstants.ACTION_SET_RELEASES_MODE.equals(action)) {
+                int appWidgetId = intent.getIntExtra(
+                    AppWidgetManager.EXTRA_APPWIDGET_ID,
+                    AppWidgetManager.INVALID_APPWIDGET_ID
+                );
+                String mode = intent.getStringExtra(WidgetConstants.EXTRA_RELEASES_MODE);
+                if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                    WidgetStore.setReleasesMode(context, appWidgetId, mode);
+                    AppWidgetManager mgr = AppWidgetManager.getInstance(context.getApplicationContext());
+                    if (mgr != null) {
+                        updateSingle(context, mgr, appWidgetId, mgr.getAppWidgetOptions(appWidgetId));
+                    }
+                }
+                return;
+            }
+
+            if (WidgetConstants.ACTION_TRACKER_ITEM_CLICK.equals(action)
+                || WidgetConstants.ACTION_INCREMENT_WORK.equals(action)) {
+                String itemAction = intent.getStringExtra(WidgetConstants.EXTRA_ITEM_ACTION);
+                if (WidgetConstants.ACTION_INCREMENT_WORK.equals(action)
+                    || WidgetConstants.ITEM_ACTION_INCREMENT.equals(itemAction)) {
+                    String workId = intent.getStringExtra(WidgetConstants.EXTRA_WORK_ID);
+                    if (workId != null && !workId.trim().isEmpty()) {
+                        if (WidgetStore.incrementCatchupWork(context, workId)) {
+                            WidgetStore.refreshWidgetsForIncrement(context);
+                        }
+                    }
+                    return;
+                }
+                if (WidgetConstants.ITEM_ACTION_OPEN.equals(itemAction)
+                    || intent.hasExtra(WidgetConstants.EXTRA_ROUTE)) {
+                    String route = intent.getStringExtra(WidgetConstants.EXTRA_ROUTE);
+                    try {
+                        context.getApplicationContext().startActivity(
+                            WidgetStore.buildOpenAppIntent(context, route)
+                        );
+                    } catch (Exception ignored) {
+                        // ignore BAL or launcher edge cases
+                    }
+                    return;
+                }
+                return;
+            }
         }
         super.onReceive(context, intent);
     }
@@ -87,23 +133,57 @@ public class ReleasesWidgetProvider extends AppWidgetProvider {
         JSONObject snapshot = WidgetStore.loadSnapshot(appCtx);
         boolean loggedIn = snapshot.optBoolean("loggedIn", false);
         String mediaFilter = WidgetStore.getMediaFilter(appCtx, appWidgetId);
-        List<JSONObject> filtered = WidgetStore.filterItems(snapshot.optJSONArray("releases"), mediaFilter);
-        int count = filtered.size();
+        String releasesMode = WidgetStore.getReleasesMode(appCtx, appWidgetId);
+        boolean isOpenMode = WidgetConstants.MODE_OPEN.equals(releasesMode);
+
+        JSONArray sourceArr = isOpenMode
+            ? snapshot.optJSONArray("catchup")
+            : snapshot.optJSONArray("releases");
+        List<JSONObject> filtered = WidgetStore.filterItems(sourceArr, mediaFilter);
 
         int accentText = WidgetStore.getAccentTextColor(snapshot);
+        int accentLight = WidgetStore.getAccentLightColor(snapshot);
         int accentPill = WidgetStore.getAccentPillDrawable(snapshot);
 
         RemoteViews rv = new RemoteViews(appCtx.getPackageName(), R.layout.widget_releases);
 
+        rv.setInt(R.id.widget_root, "setBackgroundResource", WidgetStore.getWidgetBgDrawable(snapshot));
         rv.setTextColor(R.id.widget_title_accent, accentText);
-        if (count > 0) {
-            rv.setViewVisibility(R.id.widget_header_badge, View.VISIBLE);
-            rv.setTextViewText(R.id.widget_header_badge, String.valueOf(count));
-            rv.setInt(R.id.widget_header_badge, "setBackgroundResource", accentPill);
-            rv.setTextColor(R.id.widget_header_badge, WidgetStore.getAccentLightColor(snapshot));
+
+        if (isOpenMode) {
+            int openTotal = 0;
+            for (int i = 0; i < filtered.size(); i++) {
+                int behind = filtered.get(i).optInt("behindCount", 0);
+                if (behind > 0) {
+                    openTotal += behind;
+                }
+            }
+            if (loggedIn && openTotal > 0) {
+                rv.setViewVisibility(R.id.widget_header_badge, View.VISIBLE);
+                rv.setTextViewText(R.id.widget_header_badge, openTotal + " offen");
+                rv.setInt(R.id.widget_header_badge, "setBackgroundResource", accentPill);
+                rv.setTextColor(R.id.widget_header_badge, accentLight);
+            } else if (loggedIn) {
+                rv.setViewVisibility(R.id.widget_header_badge, View.VISIBLE);
+                rv.setTextViewText(R.id.widget_header_badge, "Aktuell ✓");
+                rv.setInt(R.id.widget_header_badge, "setBackgroundResource", R.drawable.widget_pill_neutral);
+                rv.setTextColor(R.id.widget_header_badge, WidgetConstants.COLOR_TEXT_MUTED);
+            } else {
+                rv.setViewVisibility(R.id.widget_header_badge, View.GONE);
+            }
         } else {
-            rv.setViewVisibility(R.id.widget_header_badge, View.GONE);
+            int count = filtered.size();
+            if (loggedIn && count > 0) {
+                rv.setViewVisibility(R.id.widget_header_badge, View.VISIBLE);
+                rv.setTextViewText(R.id.widget_header_badge, String.valueOf(count));
+                rv.setInt(R.id.widget_header_badge, "setBackgroundResource", accentPill);
+                rv.setTextColor(R.id.widget_header_badge, accentLight);
+            } else {
+                rv.setViewVisibility(R.id.widget_header_badge, View.GONE);
+            }
         }
+
+        bindModeToggle(appCtx, rv, snapshot, releasesMode, appWidgetId);
 
         WidgetStore.bindFilterBar(
             appCtx,
@@ -112,12 +192,18 @@ public class ReleasesWidgetProvider extends AppWidgetProvider {
             ReleasesWidgetProvider.class,
             "releases",
             appWidgetId,
-            10000 + appWidgetId * 4
+            10000 + appWidgetId * 8
         );
 
         String emptyText;
         if (!loggedIn) {
             emptyText = appCtx.getString(R.string.widget_login_prompt);
+        } else if (isOpenMode) {
+            if (!WidgetConstants.FILTER_ALL.equals(mediaFilter)) {
+                emptyText = appCtx.getString(R.string.widget_open_empty_filtered);
+            } else {
+                emptyText = appCtx.getString(R.string.widget_open_empty);
+            }
         } else if (WidgetConstants.FILTER_ANIME.equals(mediaFilter)) {
             emptyText = appCtx.getString(R.string.widget_releases_empty_anime);
         } else if (WidgetConstants.FILTER_MANGA.equals(mediaFilter)) {
@@ -127,11 +213,12 @@ public class ReleasesWidgetProvider extends AppWidgetProvider {
         }
         rv.setTextViewText(R.id.widget_empty_view, emptyText);
 
+        String headerRoute = loggedIn ? (isOpenMode ? "/library" : "/calendar") : "/login";
         rv.setOnClickPendingIntent(
             R.id.widget_header,
             WidgetStore.buildOpenAppPendingIntent(
                 appCtx,
-                loggedIn ? "/calendar" : "/login",
+                headerRoute,
                 1000 + appWidgetId
             )
         );
@@ -139,19 +226,15 @@ public class ReleasesWidgetProvider extends AppWidgetProvider {
             R.id.widget_empty_view,
             WidgetStore.buildOpenAppPendingIntent(
                 appCtx,
-                loggedIn ? "/calendar" : "/login",
+                headerRoute,
                 1050 + appWidgetId
             )
         );
 
-        Intent templateIntent = new Intent(appCtx, MainActivity.class);
-        templateIntent.setAction("de.lucabose.anipulse.WIDGET_RELEASE_ITEM_" + appWidgetId);
-        templateIntent.setFlags(
-            Intent.FLAG_ACTIVITY_NEW_TASK |
-            Intent.FLAG_ACTIVITY_SINGLE_TOP |
-            Intent.FLAG_ACTIVITY_CLEAR_TOP
-        );
-        PendingIntent templatePi = PendingIntent.getActivity(
+        Intent templateIntent = new Intent(appCtx, ReleasesWidgetProvider.class);
+        templateIntent.setAction(WidgetConstants.ACTION_TRACKER_ITEM_CLICK);
+        templateIntent.setData(Uri.parse("anipulse://tracker_tpl/" + appWidgetId));
+        PendingIntent templatePi = PendingIntent.getBroadcast(
             appCtx,
             1100 + appWidgetId,
             templateIntent,
@@ -167,11 +250,12 @@ public class ReleasesWidgetProvider extends AppWidgetProvider {
                     .setViewTypeCount(1);
             Set<Long> usedIds = new HashSet<>();
             int limit = Math.min(WidgetConstants.MAX_COLLECTION_ITEMS, filtered.size());
+            String prefix = isOpenMode ? "open_" : "rel_";
             for (int i = 0; i < limit; i++) {
                 JSONObject item = filtered.get(i);
-                String key = "rel_" + item.optString("workId", String.valueOf(i));
+                String key = prefix + item.optString("workId", String.valueOf(i));
                 long stableId = WidgetStore.nextUniqueStableId(key, usedIds);
-                builder.addItem(stableId, buildReleaseItemViews(appCtx, snapshot, item));
+                builder.addItem(stableId, buildTrackerItemViews(appCtx, snapshot, item, releasesMode));
             }
             rv.setRemoteAdapter(R.id.widget_list_view, builder.build());
             appWidgetManager.updateAppWidget(appWidgetId, rv);
@@ -179,7 +263,7 @@ public class ReleasesWidgetProvider extends AppWidgetProvider {
             Intent serviceIntent = new Intent(appCtx, ReleasesWidgetService.class);
             serviceIntent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId);
             serviceIntent.setData(
-                Uri.parse("anipulse://adapter/releases/" + appWidgetId + "/" + mediaFilter)
+                Uri.parse("anipulse://adapter/releases/" + appWidgetId + "/" + releasesMode + "/" + mediaFilter)
             );
             rv.setRemoteAdapter(R.id.widget_list_view, serviceIntent);
             appWidgetManager.updateAppWidget(appWidgetId, rv);
@@ -187,10 +271,82 @@ public class ReleasesWidgetProvider extends AppWidgetProvider {
         }
     }
 
-    public static RemoteViews buildReleaseItemViews(
+    private static void bindModeToggle(
+        Context context,
+        RemoteViews rv,
+        JSONObject snapshot,
+        String activeMode,
+        int appWidgetId
+    ) {
+        int activeBg = WidgetStore.getAccentPillDrawable(snapshot);
+        int activeText = WidgetStore.getAccentLightColor(snapshot);
+
+        bindModeTab(
+            context,
+            rv,
+            R.id.mode_releases,
+            WidgetConstants.MODE_RELEASES,
+            activeMode,
+            activeBg,
+            activeText,
+            appWidgetId,
+            10000 + appWidgetId * 8 + 3
+        );
+        bindModeTab(
+            context,
+            rv,
+            R.id.mode_open,
+            WidgetConstants.MODE_OPEN,
+            activeMode,
+            activeBg,
+            activeText,
+            appWidgetId,
+            10000 + appWidgetId * 8 + 4
+        );
+    }
+
+    private static void bindModeTab(
+        Context context,
+        RemoteViews rv,
+        int viewId,
+        String tabMode,
+        String activeMode,
+        int activeBg,
+        int activeText,
+        int appWidgetId,
+        int requestCode
+    ) {
+        boolean isActive = tabMode.equals(activeMode);
+        rv.setInt(
+            viewId,
+            "setBackgroundResource",
+            isActive ? activeBg : R.drawable.widget_tab_inactive
+        );
+        rv.setTextColor(
+            viewId,
+            isActive ? activeText : WidgetConstants.COLOR_TAB_INACTIVE_TEXT
+        );
+
+        Intent intent = new Intent(context.getApplicationContext(), ReleasesWidgetProvider.class);
+        intent.setAction(WidgetConstants.ACTION_SET_RELEASES_MODE);
+        intent.setData(Uri.parse("anipulse://mode/releases/" + appWidgetId + "/" + tabMode));
+        intent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId);
+        intent.putExtra(WidgetConstants.EXTRA_RELEASES_MODE, tabMode);
+
+        PendingIntent pi = PendingIntent.getBroadcast(
+            context.getApplicationContext(),
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+        rv.setOnClickPendingIntent(viewId, pi);
+    }
+
+    public static RemoteViews buildTrackerItemViews(
         Context context,
         JSONObject snapshot,
-        JSONObject item
+        JSONObject item,
+        String releasesMode
     ) {
         RemoteViews rv = new RemoteViews(context.getPackageName(), R.layout.widget_releases_item);
 
@@ -199,11 +355,21 @@ public class ReleasesWidgetProvider extends AppWidgetProvider {
         String mediaType = item.optString("mediaType", "ANIME");
         int epNum = item.optInt("episodeNumber", 0);
         int currentEp = item.optInt("currentEpisode", 0);
+        int availableEps = item.optInt("availableEpisodes", 0);
+        int maxAllowed = item.optInt("maxAllowedProgress", -1);
+        int behind = item.optInt("behindCount", 0);
         long airingAtSec = item.optLong("airingAtSec", 0L);
         boolean isFlexible = item.optBoolean("isFlexible", false);
         String flexibleLabel = item.optString("flexibleLabel", "");
         boolean isPaused = item.optBoolean("isPaused", false);
         boolean isDub = item.optBoolean("isStaggeredDub", false);
+
+        boolean isOpenMode = WidgetConstants.MODE_OPEN.equals(releasesMode);
+        boolean isManga = WidgetConstants.FILTER_MANGA.equalsIgnoreCase(mediaType);
+
+        int accentPill = WidgetStore.getAccentPillDrawable(snapshot);
+        int accentLight = WidgetStore.getAccentLightColor(snapshot);
+        int accentBtn = WidgetStore.getAccentButtonDrawable(snapshot);
 
         Bitmap cover = WidgetCoverCache.getCoverBitmapSync(context, workId);
         if (cover != null) {
@@ -212,24 +378,36 @@ public class ReleasesWidgetProvider extends AppWidgetProvider {
             rv.setImageViewResource(R.id.release_item_cover, R.drawable.widget_cover_placeholder);
         }
 
-        boolean isManga = WidgetConstants.FILTER_MANGA.equalsIgnoreCase(mediaType);
-        String unit = isManga ? "Kap." : "Ep.";
-        StringBuilder sub = new StringBuilder();
-        if (epNum > 0) {
-            sub.append(unit).append(" ").append(epNum);
+        rv.setTextViewText(R.id.release_item_title, title);
+
+        if (isOpenMode) {
+            StringBuilder sub = new StringBuilder(
+                WidgetFormatters.formatEpisodeProgress(mediaType, currentEp, availableEps)
+            );
+            if (isPaused) {
+                sub.append(" · Pause");
+            }
+            rv.setTextViewText(R.id.release_item_sub, sub.toString());
         } else {
-            sub.append(isManga ? "Manga" : "Anime");
-        }
-        if (currentEp > 0) {
-            sub.append(" · Stand: ").append(currentEp);
-        }
-        if (isDub) {
-            sub.append(" · Dub");
-        }
-        if (isPaused) {
-            sub.append(" · Pause");
+            String unit = isManga ? "Kap." : "Ep.";
+            StringBuilder sub = new StringBuilder();
+            if (epNum > 0) {
+                sub.append(unit).append(" ").append(epNum);
+            } else {
+                sub.append(isManga ? "Manga" : "Anime");
+            }
+            if (currentEp > 0 || availableEps > 0) {
+                sub.append(" · Stand: ").append(Math.max(0, currentEp));
+            }
+            if (isPaused) {
+                sub.append(" · Pause");
+            }
+            rv.setTextViewText(R.id.release_item_sub, sub.toString());
         }
 
+        boolean hasSchedule = airingAtSec > 0L
+            || (isFlexible && !flexibleLabel.trim().isEmpty())
+            || isPaused;
         String timeLabel = WidgetFormatters.formatReleaseTimeLabel(
             airingAtSec,
             System.currentTimeMillis(),
@@ -238,24 +416,73 @@ public class ReleasesWidgetProvider extends AppWidgetProvider {
             TimeZone.getDefault()
         );
 
-        rv.setTextViewText(R.id.release_item_title, title);
-        rv.setTextViewText(R.id.release_item_sub, sub.toString());
-        rv.setTextViewText(R.id.release_item_time, timeLabel);
+        if (!isOpenMode) {
+            rv.setViewVisibility(R.id.release_item_time, View.VISIBLE);
+            rv.setTextViewText(R.id.release_item_time, timeLabel);
+            if (isPaused) {
+                rv.setInt(R.id.release_item_time, "setBackgroundResource", R.drawable.widget_pill_amber);
+                rv.setTextColor(R.id.release_item_time, WidgetConstants.COLOR_AMBER_TEXT);
+            } else {
+                rv.setInt(R.id.release_item_time, "setBackgroundResource", accentPill);
+                rv.setTextColor(R.id.release_item_time, accentLight);
+            }
 
-        if (isPaused) {
-            rv.setInt(R.id.release_item_time, "setBackgroundResource", R.drawable.widget_pill_amber);
-            rv.setTextColor(R.id.release_item_time, WidgetConstants.COLOR_AMBER_TEXT);
+            if (behind > 0) {
+                rv.setViewVisibility(R.id.release_item_open_badge, View.VISIBLE);
+                rv.setTextViewText(R.id.release_item_open_badge, behind + " offen");
+                rv.setInt(R.id.release_item_open_badge, "setBackgroundResource", R.drawable.widget_pill_neutral);
+                rv.setTextColor(R.id.release_item_open_badge, WidgetConstants.COLOR_TEXT_MUTED);
+            } else {
+                rv.setViewVisibility(R.id.release_item_open_badge, View.GONE);
+            }
         } else {
-            rv.setInt(R.id.release_item_time, "setBackgroundResource", WidgetStore.getAccentPillDrawable(snapshot));
-            rv.setTextColor(R.id.release_item_time, WidgetStore.getAccentLightColor(snapshot));
+            rv.setViewVisibility(R.id.release_item_open_badge, View.VISIBLE);
+            if (behind > 0) {
+                rv.setTextViewText(R.id.release_item_open_badge, behind + " offen");
+                rv.setInt(R.id.release_item_open_badge, "setBackgroundResource", accentPill);
+                rv.setTextColor(R.id.release_item_open_badge, accentLight);
+            } else {
+                rv.setTextViewText(R.id.release_item_open_badge, "Aktuell");
+                rv.setInt(R.id.release_item_open_badge, "setBackgroundResource", R.drawable.widget_pill_neutral);
+                rv.setTextColor(R.id.release_item_open_badge, WidgetConstants.COLOR_TEXT_MUTED);
+            }
+
+            if (hasSchedule) {
+                rv.setViewVisibility(R.id.release_item_time, View.VISIBLE);
+                rv.setTextViewText(R.id.release_item_time, timeLabel);
+                if (isPaused) {
+                    rv.setInt(R.id.release_item_time, "setBackgroundResource", R.drawable.widget_pill_amber);
+                    rv.setTextColor(R.id.release_item_time, WidgetConstants.COLOR_AMBER_TEXT);
+                } else {
+                    rv.setInt(R.id.release_item_time, "setBackgroundResource", R.drawable.widget_pill_neutral);
+                    rv.setTextColor(R.id.release_item_time, WidgetConstants.COLOR_TEXT_MUTED);
+                }
+            } else {
+                rv.setViewVisibility(R.id.release_item_time, View.GONE);
+            }
         }
 
         rv.setViewVisibility(R.id.release_item_dub, isDub ? View.VISIBLE : View.GONE);
 
-        Intent fillInIntent = new Intent();
-        String route = !workId.isEmpty() ? ("/work?id=" + Uri.encode(workId)) : "/calendar";
-        fillInIntent.putExtra(WidgetConstants.EXTRA_ROUTE, route);
-        rv.setOnClickFillInIntent(R.id.release_item_root, fillInIntent);
+        String fallbackRoute = isOpenMode ? "/library" : "/calendar";
+        String route = !workId.isEmpty() ? ("/work?id=" + Uri.encode(workId)) : fallbackRoute;
+        Intent openFill = new Intent();
+        openFill.putExtra(WidgetConstants.EXTRA_ITEM_ACTION, WidgetConstants.ITEM_ACTION_OPEN);
+        openFill.putExtra(WidgetConstants.EXTRA_ROUTE, route);
+        rv.setOnClickFillInIntent(R.id.release_item_info, openFill);
+
+        boolean canIncrement = !workId.isEmpty() && (maxAllowed <= 0 || currentEp < maxAllowed);
+        if (canIncrement) {
+            rv.setViewVisibility(R.id.release_item_plus, View.VISIBLE);
+            rv.setInt(R.id.release_item_plus, "setBackgroundResource", accentBtn);
+
+            Intent incFill = new Intent();
+            incFill.putExtra(WidgetConstants.EXTRA_ITEM_ACTION, WidgetConstants.ITEM_ACTION_INCREMENT);
+            incFill.putExtra(WidgetConstants.EXTRA_WORK_ID, workId);
+            rv.setOnClickFillInIntent(R.id.release_item_plus, incFill);
+        } else {
+            rv.setViewVisibility(R.id.release_item_plus, View.GONE);
+        }
 
         return rv;
     }

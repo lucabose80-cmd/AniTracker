@@ -115,15 +115,11 @@ public class AniPulseWidgetPlugin extends Plugin {
         AppWidgetManager mgr = AppWidgetManager.getInstance(ctx);
         int releases = 0;
         int reviews = 0;
-        int catchup = 0;
-        int dashboard = 0;
         boolean pinSupported = false;
 
         if (mgr != null) {
             releases = mgr.getAppWidgetIds(new ComponentName(ctx, ReleasesWidgetProvider.class)).length;
             reviews = mgr.getAppWidgetIds(new ComponentName(ctx, ReviewsWidgetProvider.class)).length;
-            catchup = mgr.getAppWidgetIds(new ComponentName(ctx, CatchupWidgetProvider.class)).length;
-            dashboard = mgr.getAppWidgetIds(new ComponentName(ctx, DashboardWidgetProvider.class)).length;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 pinSupported = mgr.isRequestPinAppWidgetSupported();
             }
@@ -132,9 +128,7 @@ public class AniPulseWidgetPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("releases", releases);
         ret.put("reviews", reviews);
-        ret.put("catchup", catchup);
-        ret.put("dashboard", dashboard);
-        ret.put("total", releases + reviews + catchup + dashboard);
+        ret.put("total", releases + reviews);
         ret.put("pinSupported", pinSupported);
         call.resolve(ret);
     }
@@ -168,12 +162,6 @@ public class AniPulseWidgetPlugin extends Plugin {
                 break;
             case "reviews":
                 providerClass = ReviewsWidgetProvider.class;
-                break;
-            case "catchup":
-                providerClass = CatchupWidgetProvider.class;
-                break;
-            case "dashboard":
-                providerClass = DashboardWidgetProvider.class;
                 break;
             default:
                 call.reject("Unknown widget kind: " + kind);

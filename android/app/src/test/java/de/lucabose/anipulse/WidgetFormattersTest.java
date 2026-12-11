@@ -130,4 +130,32 @@ public class WidgetFormattersTest {
         assertEquals(id1, id2);
         assertNotEquals(id1, id3);
     }
+
+    @Test
+    public void normalizeReleasesModeHandlesVariants() {
+        assertEquals("RELEASES", WidgetFormatters.normalizeReleasesMode(null));
+        assertEquals("RELEASES", WidgetFormatters.normalizeReleasesMode(""));
+        assertEquals("RELEASES", WidgetFormatters.normalizeReleasesMode("other"));
+        assertEquals("OPEN", WidgetFormatters.normalizeReleasesMode("open"));
+        assertEquals("OPEN", WidgetFormatters.normalizeReleasesMode(" OPEN "));
+    }
+
+    @Test
+    public void reviewSortHelpersCycleAndFormatCleanly() {
+        assertEquals("NEWEST", WidgetFormatters.normalizeReviewSort(null));
+        assertEquals("NEWEST", WidgetFormatters.normalizeReviewSort("bogus"));
+        assertEquals("RATING", WidgetFormatters.normalizeReviewSort("rating"));
+        assertEquals("WORK", WidgetFormatters.normalizeReviewSort(" WORK "));
+        assertEquals("MINE", WidgetFormatters.normalizeReviewSort("mine"));
+
+        assertEquals("RATING", WidgetFormatters.nextReviewSort("NEWEST"));
+        assertEquals("WORK", WidgetFormatters.nextReviewSort("RATING"));
+        assertEquals("MINE", WidgetFormatters.nextReviewSort("WORK"));
+        assertEquals("NEWEST", WidgetFormatters.nextReviewSort("MINE"));
+
+        assertEquals("⇅ Neueste", WidgetFormatters.reviewSortLabel("NEWEST"));
+        assertEquals("⇅ Beste ★", WidgetFormatters.reviewSortLabel("RATING"));
+        assertEquals("⇅ Werk A–Z", WidgetFormatters.reviewSortLabel("WORK"));
+        assertEquals("⇅ Meine", WidgetFormatters.reviewSortLabel("MINE"));
+    }
 }

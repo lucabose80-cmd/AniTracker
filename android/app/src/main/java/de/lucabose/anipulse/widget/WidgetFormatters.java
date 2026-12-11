@@ -35,6 +35,58 @@ public final class WidgetFormatters {
         return normFilter.equals(normalizedType);
     }
 
+    public static String normalizeReleasesMode(String raw) {
+        if (raw != null && WidgetConstants.MODE_OPEN.equalsIgnoreCase(raw.trim())) {
+            return WidgetConstants.MODE_OPEN;
+        }
+        return WidgetConstants.MODE_RELEASES;
+    }
+
+    public static String normalizeReviewSort(String raw) {
+        if (raw == null) {
+            return WidgetConstants.SORT_NEWEST;
+        }
+        String trimmed = raw.trim();
+        if (WidgetConstants.SORT_RATING.equalsIgnoreCase(trimmed)) {
+            return WidgetConstants.SORT_RATING;
+        }
+        if (WidgetConstants.SORT_WORK.equalsIgnoreCase(trimmed)) {
+            return WidgetConstants.SORT_WORK;
+        }
+        if (WidgetConstants.SORT_MINE.equalsIgnoreCase(trimmed)) {
+            return WidgetConstants.SORT_MINE;
+        }
+        return WidgetConstants.SORT_NEWEST;
+    }
+
+    public static String nextReviewSort(String current) {
+        String norm = normalizeReviewSort(current);
+        if (WidgetConstants.SORT_NEWEST.equals(norm)) {
+            return WidgetConstants.SORT_RATING;
+        }
+        if (WidgetConstants.SORT_RATING.equals(norm)) {
+            return WidgetConstants.SORT_WORK;
+        }
+        if (WidgetConstants.SORT_WORK.equals(norm)) {
+            return WidgetConstants.SORT_MINE;
+        }
+        return WidgetConstants.SORT_NEWEST;
+    }
+
+    public static String reviewSortLabel(String sortMode) {
+        String norm = normalizeReviewSort(sortMode);
+        if (WidgetConstants.SORT_RATING.equals(norm)) {
+            return "⇅ Beste ★";
+        }
+        if (WidgetConstants.SORT_WORK.equals(norm)) {
+            return "⇅ Werk A–Z";
+        }
+        if (WidgetConstants.SORT_MINE.equals(norm)) {
+            return "⇅ Meine";
+        }
+        return "⇅ Neueste";
+    }
+
     public static String sanitizeFileKey(String raw) {
         if (raw == null) {
             return "unknown";

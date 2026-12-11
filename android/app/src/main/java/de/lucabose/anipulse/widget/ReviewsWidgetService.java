@@ -41,14 +41,16 @@ public class ReviewsWidgetService extends RemoteViewsService {
             stableIds.clear();
             JSONObject snapshot = WidgetStore.loadSnapshot(context);
             String mediaFilter = WidgetStore.getMediaFilter(context, appWidgetId);
-            List<JSONObject> filtered = WidgetStore.filterItems(snapshot.optJSONArray("reviews"), mediaFilter);
-            int limit = Math.min(WidgetConstants.MAX_COLLECTION_ITEMS, filtered.size());
+            String sortMode = WidgetStore.getReviewSort(context, appWidgetId);
+            List<JSONObject> byMedia = WidgetStore.filterItems(snapshot.optJSONArray("reviews"), mediaFilter);
+            List<JSONObject> sorted = WidgetStore.sortAndFilterReviews(byMedia, sortMode);
+            int limit = Math.min(WidgetConstants.MAX_COLLECTION_ITEMS, sorted.size());
             Set<Long> usedIds = new HashSet<>();
             for (int i = 0; i < limit; i++) {
-                JSONObject item = filtered.get(i);
+                JSONObject item = sorted.get(i);
                 items.add(item);
                 String entryId = item.optString("entryId", item.optString("activityId", String.valueOf(i)));
-                stableIds.add(WidgetStore.nextUniqueStableId("rev_" + entryId, usedIds));
+                stableIds.add(WidgetStore.nextUniqueStableId("rev_" + sortMode + "_" + entryId, usedIds));
             }
         }
 

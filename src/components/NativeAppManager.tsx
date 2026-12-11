@@ -119,11 +119,13 @@ export function NativeAppManager() {
     let prevAccentTheme = useAppStore.getState().accentTheme;
     let prevReloadTrigger = useAppStore.getState().reloadTrigger;
     const unsubscribeStore = useAppStore.subscribe((state) => {
-      if (
-        state.accentTheme !== prevAccentTheme ||
-        state.reloadTrigger !== prevReloadTrigger
-      ) {
+      if (state.accentTheme !== prevAccentTheme) {
         prevAccentTheme = state.accentTheme;
+        syncNativeWidgetsFromCache(auth?.currentUser?.uid ?? null, {
+          force: true,
+        }).catch(() => {});
+      }
+      if (state.reloadTrigger !== prevReloadTrigger) {
         prevReloadTrigger = state.reloadTrigger;
         syncNativeWidgetsDebounced(auth?.currentUser?.uid ?? null);
       }
