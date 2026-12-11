@@ -36,6 +36,8 @@ import { fetchAniListBatch } from "@/lib/anilist";
 import { formatDistanceToNow } from "date-fns";
 import { de } from "date-fns/locale";
 import { PWAInstallPrompt } from "@/components/ui/PWAInstallPrompt";
+import { isNativeApp, profileHref, workHref } from "@/lib/platform";
+import { checkOtaUpdate } from "@/lib/nativeBridge";
 
 const isReleaseNotification = (n: InAppNotification) =>
   n.type === "SYSTEM" || n.type === "APP_UPDATE";
@@ -529,6 +531,13 @@ export function Header() {
     }
     setShowBellPanel(false);
     if (notif.type === "APP_UPDATE") {
+      if (isNativeApp()) {
+        const res = await checkOtaUpdate({ silent: false });
+        if (res.status === "up-to-date") {
+          window.location.reload();
+        }
+        return;
+      }
       if ("serviceWorker" in navigator) {
         const registrations = await navigator.serviceWorker.getRegistrations();
         await Promise.all(registrations.map((r) => r.unregister()));
@@ -541,7 +550,7 @@ export function Header() {
       return;
     }
     if (notif.work_id) {
-      router.push(`/work/${notif.work_id}`);
+      router.push(workHref(notif.work_id));
     }
   };
 
@@ -760,7 +769,7 @@ export function Header() {
                                   href={
                                     n.actor_id === user?.uid
                                       ? "/profile"
-                                      : `/profile/${n.actor_id}`
+                                      : profileHref(n.actor_id)
                                   }
                                   onClick={(e) => {
                                     e.stopPropagation();
@@ -818,7 +827,7 @@ export function Header() {
                                       href={
                                         n.actor_id === user?.uid
                                           ? "/profile"
-                                          : `/profile/${n.actor_id}`
+                                          : profileHref(n.actor_id)
                                       }
                                       onClick={(e) => {
                                         e.stopPropagation();
@@ -874,10 +883,10 @@ export function Header() {
                           ? workDetailsMap[a.work_id]
                           : undefined;
                         const workTitle = media ? getAniListTitle(media) : "";
-                        const profileHref =
+                        const profileHrefTarget =
                           a.user_id === user?.uid
                             ? "/profile"
-                            : `/profile/${a.user_id}`;
+                            : profileHref(a.user_id);
 
                         let badgeText = "Update";
                         let badgeColor =
@@ -888,7 +897,9 @@ export function Header() {
                             "bg-cyan-500/20 text-cyan-300 border-cyan-500/30";
                         }
 
-                        const targetHref = a.work_id ? `/work/${a.work_id}` : "/";
+                        const targetHref = a.work_id
+                          ? workHref(a.work_id)
+                          : "/";
 
                         return (
                           <div
@@ -896,7 +907,7 @@ export function Header() {
                             className="flex items-start gap-2.5 p-3 hover:bg-white/[0.04] transition group"
                           >
                             <Link
-                              href={profileHref}
+                              href={profileHrefTarget}
                               onClick={() => setShowBellPanel(false)}
                               className="w-8 h-8 rounded-full bg-gray-800 border border-white/10 hover:border-accent-border-strong shrink-0 overflow-hidden flex items-center justify-center mt-0.5 transition-colors"
                               title={`Profil von ${actorName} ansehen`}
@@ -922,7 +933,7 @@ export function Header() {
                                   {badgeText}
                                 </span>
                                 <Link
-                                  href={profileHref}
+                                  href={profileHrefTarget}
                                   onClick={() => setShowBellPanel(false)}
                                   className="text-xs font-bold text-white hover:text-accent-light hover:underline truncate transition-colors"
                                   title={`Profil von ${actorName} ansehen`}

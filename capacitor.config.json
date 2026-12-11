@@ -1,0 +1,25 @@
+{
+  "appId": "de.lucabose.anipulse",
+  "appName": "AniPulse",
+  "webDir": "out",
+  "backgroundColor": "#0f1115",
+  "android": {
+    "backgroundColor": "#0f1115"
+  },
+  "plugins": {
+    "CapacitorUpdater": {
+      "autoUpdate": false
+    },
+    "PushNotifications": {
+      "presentationOptions": ["badge", "sound", "alert"]
+    },
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_anipulse",
+      "iconColor": "#10b981"
+    },
+    "FirebaseAuthentication": {
+      "skipNativeAuth": true,
+      "providers": ["google.com"]
+    }
+  }
+}

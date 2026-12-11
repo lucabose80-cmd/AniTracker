@@ -20,6 +20,14 @@ import {
   InAppNotification,
 } from "@/types/database";
 import { getUserProfile } from "@/lib/db/users";
+import { apiUrl } from "@/lib/platform";
+import {
+  assertNativeOnlineWrite,
+  getPendingOfflineActivities,
+  isNativeOffline,
+  notifyNativeOfflineReadOnly,
+  withNativeOfflineRead,
+} from "@/lib/nativeOffline";
 
 export async function createActivity(
   user_id: string,
@@ -29,6 +37,7 @@ export async function createActivity(
   details?: string,
   episode_num?: number
 ): Promise<ActivityFeed | null> {
+  assertNativeOnlineWrite("Feed-Beitrag");
   if (!db) return null;
 
   const feedRef = collection(db, "activity_feed");
@@ -50,7 +59,7 @@ export async function createActivity(
   await setDoc(newDocRef, newActivity);
 
   if (action_type === "MANUAL_POST") {
-    fetch("/api/notify", {
+    fetch(apiUrl("/api/notify"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -110,7 +119,7 @@ export async function createActivity(
       console.warn("Could not create in-app notifications for rating:", e);
     }
 
-    fetch("/api/notify", {
+    fetch(apiUrl("/api/notify"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -132,32 +141,51 @@ export async function getGlobalFeed(
   limitCount: number = 50
 ): Promise<ActivityFeed[]> {
   if (!db) return [];
+  const firestore = db;
 
-  const feedRef = collection(db, "activity_feed");
-  const q = query(feedRef, orderBy("timestamp", "desc"), limit(limitCount));
+  const baseFeed = await withNativeOfflineRead(
+    `fs:global_feed:${limitCount}`,
+    async () => {
+      const feedRef = collection(firestore, "activity_feed");
+      const q = query(feedRef, orderBy("timestamp", "desc"), limit(limitCount));
 
-  const snapshot = await getDocs(q);
-  const activities: ActivityFeed[] = [];
-  snapshot.forEach((docSnap) => {
-    const data = docSnap.data();
-    activities.push({
-      ...data,
-      activity_id: data.activity_id || docSnap.id,
-    } as ActivityFeed);
-  });
+      const snapshot = await getDocs(q);
+      const activities: ActivityFeed[] = [];
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data();
+        activities.push({
+          ...data,
+          activity_id: data.activity_id || docSnap.id,
+        } as ActivityFeed);
+      });
 
-  return activities;
+      return activities;
+    },
+    []
+  );
+
+  const pending = await getPendingOfflineActivities();
+  if (pending.length === 0) {
+    return baseFeed;
+  }
+
+  const seenIds = new Set(pending.map((p) => p.activity_id));
+  return [
+    ...pending,
+    ...baseFeed.filter((act) => !seenIds.has(act.activity_id)),
+  ];
 }
 
 export async function deleteActivity(
   activityId: string,
   userId?: string
 ): Promise<void> {
+  assertNativeOnlineWrite("Beitrag löschen");
   const { auth } = await import("@/lib/firebase");
   const uid = userId || auth?.currentUser?.uid;
   if (!uid) throw new Error("Nicht eingeloggt");
 
-  const res = await fetch("/api/feed/delete", {
+  const res = await fetch(apiUrl("/api/feed/delete"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ activityId, userId: uid }),
@@ -176,6 +204,7 @@ export async function addActivityComment(
   text: string,
   parentCommentId?: string
 ): Promise<ActivityComment | null> {
+  assertNativeOnlineWrite("Kommentar");
   if (!db) return null;
   const commentsRef = collection(db, "activity_comments");
   const newDocRef = doc(commentsRef);
@@ -280,7 +309,7 @@ export async function addActivityComment(
               )
             );
 
-            fetch("/api/notify", {
+            fetch(apiUrl("/api/notify"), {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -308,7 +337,7 @@ export async function addActivityComment(
           )
         );
 
-        fetch("/api/notify", {
+        fetch(apiUrl("/api/notify"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -334,18 +363,26 @@ export async function getActivityComments(
   activityId: string
 ): Promise<ActivityComment[]> {
   if (!db || !activityId) return [];
-  const commentsRef = collection(db, "activity_comments");
-  // Properly filter by activity_id in Firestore so >100 total comments never cause missing replies
-  const q = query(commentsRef, where("activity_id", "==", activityId));
-  const snapshot = await getDocs(q);
+  const firestore = db;
 
-  const comments: ActivityComment[] = [];
-  snapshot.forEach((docSnap) => {
-    comments.push(docSnap.data() as ActivityComment);
-  });
+  return withNativeOfflineRead(
+    `fs:activity_comments:${activityId}`,
+    async () => {
+      const commentsRef = collection(firestore, "activity_comments");
+      // Properly filter by activity_id in Firestore so >100 total comments never cause missing replies
+      const q = query(commentsRef, where("activity_id", "==", activityId));
+      const snapshot = await getDocs(q);
 
-  return comments.sort(
-    (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+      const comments: ActivityComment[] = [];
+      snapshot.forEach((docSnap) => {
+        comments.push(docSnap.data() as ActivityComment);
+      });
+
+      return comments.sort(
+        (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+      );
+    },
+    []
   );
 }
 
@@ -353,6 +390,7 @@ export async function deleteActivityComment(
   commentId: string,
   activityId: string
 ): Promise<void> {
+  assertNativeOnlineWrite("Kommentar löschen");
   if (!db) return;
   const docRef = doc(db, "activity_comments", commentId);
   await deleteDoc(docRef);
@@ -373,33 +411,41 @@ export async function getInAppNotifications(
   userId: string
 ): Promise<InAppNotification[]> {
   if (!db || !userId) return [];
+  const firestore = db;
+
   try {
-    const notifRef = collection(db, "notifications");
-    const q = query(notifRef, where("user_id", "==", userId));
-    const snap = await getDocs(q);
+    return await withNativeOfflineRead(
+      `fs:notifications:${userId}`,
+      async () => {
+        const notifRef = collection(firestore, "notifications");
+        const q = query(notifRef, where("user_id", "==", userId));
+        const snap = await getDocs(q);
 
-    const notifications: InAppNotification[] = [];
-    snap.forEach((d) => {
-      const data = d.data();
-      if (data.deleted === true) return;
-      if (
-        data.type === "NEW_EPISODE_THREAD" ||
-        data.type === "COMMENT_ON_THREAD"
-      ) {
-        return;
-      }
-      notifications.push({
-        ...data,
-        notification_id: d.id,
-      } as InAppNotification);
-    });
+        const notifications: InAppNotification[] = [];
+        snap.forEach((d) => {
+          const data = d.data();
+          if (data.deleted === true) return;
+          if (
+            data.type === "NEW_EPISODE_THREAD" ||
+            data.type === "COMMENT_ON_THREAD"
+          ) {
+            return;
+          }
+          notifications.push({
+            ...data,
+            notification_id: d.id,
+          } as InAppNotification);
+        });
 
-    return notifications
-      .sort(
-        (a, b) =>
-          new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-      )
-      .slice(0, 50);
+        return notifications
+          .sort(
+            (a, b) =>
+              new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+          )
+          .slice(0, 50);
+      },
+      []
+    );
   } catch (err) {
     console.error("Error in getInAppNotifications:", err);
     return [];
@@ -414,7 +460,7 @@ async function callDismissApi(
     const currentUser = auth?.currentUser;
     if (!currentUser) return false;
     const token = await currentUser.getIdToken();
-    const res = await fetch("/api/notifications/dismiss", {
+    const res = await fetch(apiUrl("/api/notifications/dismiss"), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -433,6 +479,10 @@ async function callDismissApi(
 export async function markNotificationRead(
   notificationId: string
 ): Promise<void> {
+  if (isNativeOffline()) {
+    notifyNativeOfflineReadOnly();
+    return;
+  }
   if (!db || !notificationId) return;
   try {
     const notifRef = doc(db, "notifications", notificationId);
@@ -445,6 +495,10 @@ export async function markNotificationRead(
 export async function deleteNotification(
   notificationId: string
 ): Promise<void> {
+  if (isNativeOffline()) {
+    notifyNativeOfflineReadOnly();
+    return;
+  }
   if (!notificationId) return;
   const ok = await callDismissApi({
     action: "delete_notification",
@@ -468,6 +522,10 @@ export async function deleteAllNotifications(
   userId: string,
   tab: "ALL" | "RELEASES" = "ALL"
 ): Promise<void> {
+  if (isNativeOffline()) {
+    notifyNativeOfflineReadOnly();
+    return;
+  }
   if (!userId) return;
   const ok = await callDismissApi({
     action: "delete_all_notifications",
@@ -511,6 +569,10 @@ export async function deleteAllNotifications(
 export async function dismissCommunityActivity(
   activityId: string
 ): Promise<void> {
+  if (isNativeOffline()) {
+    notifyNativeOfflineReadOnly();
+    return;
+  }
   if (!activityId) return;
   await callDismissApi({
     action: "dismiss_activity",
@@ -523,6 +585,10 @@ export async function clearBellItems(
   activityIds: string[],
   dismissBefore: string
 ): Promise<boolean> {
+  if (isNativeOffline()) {
+    notifyNativeOfflineReadOnly();
+    return false;
+  }
   return callDismissApi({
     action: "clear_bell",
     tab,
@@ -534,6 +600,10 @@ export async function clearBellItems(
 export async function markAllNotificationsRead(
   userIdOrIds: string | string[]
 ): Promise<void> {
+  if (isNativeOffline()) {
+    notifyNativeOfflineReadOnly();
+    return;
+  }
   if (!db || !userIdOrIds) return;
 
   try {

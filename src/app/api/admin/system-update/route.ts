@@ -81,6 +81,14 @@ export async function POST(req: Request) {
             body: message,
           },
           data: { link: "/", type: "social" },
+          android: {
+            priority: "high" as const,
+            notification: {
+              channelId: "anipulse_default",
+              icon: "ic_stat_anipulse",
+              color: "#10b981",
+            },
+          },
           webpush: {
             headers: { Urgency: "high" },
             notification: {

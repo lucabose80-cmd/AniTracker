@@ -9,7 +9,16 @@ import {
   deleteField,
   FieldValue,
 } from "firebase/firestore";
-import { AniListDate, AniListMedia } from "@/types/anilist";
+import { AniListDate, AniListMedia, getAniListTitle } from "@/types/anilist";
+import type { UserWork } from "@/types/database";
+import type { WorkPauseRecord } from "@/lib/db/pauses";
+import { isNativeApp } from "@/lib/platform";
+import {
+  assertNativeOnlineWrite,
+  getNativeFsSnapshotTimestamp,
+  isNativeOffline,
+  withNativeOfflineRead,
+} from "@/lib/nativeOffline";
 
 export interface CalendarOverride {
   work_id: string;
@@ -49,21 +58,28 @@ export async function getCalendarOverrides(): Promise<
   Record<string, CalendarOverride>
 > {
   if (!db) return {};
+  const firestore = db;
 
   try {
-    const overridesRef = collection(db, "calendar_overrides");
-    const snapshot = await getDocs(overridesRef);
+    return await withNativeOfflineRead(
+      "fs:calendar_overrides",
+      async () => {
+        const overridesRef = collection(firestore, "calendar_overrides");
+        const snapshot = await getDocs(overridesRef);
 
-    const overrides: Record<string, CalendarOverride> = {};
-    snapshot.forEach((docSnap) => {
-      const data = (docSnap.data() || {}) as CalendarOverride;
-      overrides[data.work_id || docSnap.id] = {
-        ...data,
-        work_id: data.work_id || docSnap.id,
-      };
-    });
+        const overrides: Record<string, CalendarOverride> = {};
+        snapshot.forEach((docSnap) => {
+          const data = (docSnap.data() || {}) as CalendarOverride;
+          overrides[data.work_id || docSnap.id] = {
+            ...data,
+            work_id: data.work_id || docSnap.id,
+          };
+        });
 
-    return overrides;
+        return overrides;
+      },
+      {}
+    );
   } catch (error) {
     console.error("Error fetching calendar overrides:", error);
     return {};
@@ -74,18 +90,25 @@ export async function getCalendarOverrideForWork(
   work_id: string
 ): Promise<CalendarOverride | null> {
   if (!db || !work_id?.trim()) return null;
+  const firestore = db;
+  const cleanId = work_id.trim();
 
   try {
-    const cleanId = work_id.trim();
-    const overrideRef = doc(db, "calendar_overrides", cleanId);
-    const snap = await getDoc(overrideRef);
-    if (!snap.exists()) return null;
+    return await withNativeOfflineRead(
+      `fs:calendar_override:${cleanId}`,
+      async () => {
+        const overrideRef = doc(firestore, "calendar_overrides", cleanId);
+        const snap = await getDoc(overrideRef);
+        if (!snap.exists()) return null;
 
-    const data = (snap.data() || {}) as CalendarOverride;
-    return {
-      ...data,
-      work_id: data.work_id || snap.id,
-    };
+        const data = (snap.data() || {}) as CalendarOverride;
+        return {
+          ...data,
+          work_id: data.work_id || snap.id,
+        };
+      },
+      null
+    );
   } catch (error) {
     console.error(`Error fetching calendar override for work ${work_id}:`, error);
     return null;
@@ -105,6 +128,7 @@ export async function setCalendarOverride(
   rhythmType?: "strict" | "flexible" | null,
   flexibleDayRange?: { minDay: number; maxDay: number } | null
 ): Promise<void> {
+  assertNativeOnlineWrite("Kalender-Änderung");
   if (!db || !work_id?.trim()) return;
 
   const cleanId = work_id.trim();
@@ -174,6 +198,7 @@ export async function setCalendarOverride(
 }
 
 export async function clearManualMaxEpisode(work_id: string): Promise<void> {
+  assertNativeOnlineWrite("Kalender-Änderung");
   if (!db || !work_id?.trim()) return;
   try {
     const cleanId = work_id.trim();
@@ -190,6 +215,7 @@ export async function clearManualMaxEpisode(work_id: string): Promise<void> {
 }
 
 export async function deleteCalendarOverride(work_id: string): Promise<void> {
+  assertNativeOnlineWrite("Kalender-Änderung");
   if (!db || !work_id?.trim()) return;
   try {
     const cleanId = work_id.trim();
@@ -205,6 +231,7 @@ export async function deleteCalendarOverride(work_id: string): Promise<void> {
  * manualMaxEpisode and manualAvailableEps if set.
  */
 export async function resetScheduleOverride(work_id: string): Promise<void> {
+  assertNativeOnlineWrite("Kalender-Reset");
   if (!db || !work_id?.trim()) return;
   try {
     const cleanId = work_id.trim();
@@ -258,6 +285,445 @@ export interface ComputedWorkReleaseInfo {
   source: "EXACT_TIMER" | "RECURRING_CUSTOM" | "ANILIST" | "NONE";
 }
 
+export const CANONICAL_SCHEDULE_TIMEZONE = "Europe/Berlin";
+
+const WEEKDAY_NAME_TO_INDEX: Record<string, number> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
+
+interface ZonedDateParts {
+  year: number;
+  month: number;
+  day: number;
+  weekday: number;
+  hour: number;
+  minute: number;
+}
+
+export function getZonedDateParts(
+  utcMs: number,
+  timeZone: string = CANONICAL_SCHEDULE_TIMEZONE
+): ZonedDateParts {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      weekday: "short",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(new Date(utcMs));
+
+    const map: Record<string, string> = {};
+    parts.forEach((p) => {
+      map[p.type] = p.value;
+    });
+
+    const d = new Date(utcMs);
+    return {
+      year: Number(map.year) || d.getUTCFullYear(),
+      month: Number(map.month) || d.getUTCMonth() + 1,
+      day: Number(map.day) || d.getUTCDate(),
+      weekday: WEEKDAY_NAME_TO_INDEX[map.weekday] ?? d.getUTCDay(),
+      hour: (Number(map.hour) || 0) % 24,
+      minute: Number(map.minute) || 0,
+    };
+  } catch {
+    const d = new Date(utcMs);
+    return {
+      year: d.getFullYear(),
+      month: d.getMonth() + 1,
+      day: d.getDate(),
+      weekday: d.getDay(),
+      hour: d.getHours(),
+      minute: d.getMinutes(),
+    };
+  }
+}
+
+function getTimezoneOffsetMinutesAt(utcMs: number, timeZone: string): number {
+  const parts = getZonedDateParts(utcMs, timeZone);
+  const zonedAsUtcMs = Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    parts.hour,
+    parts.minute,
+    0,
+    0
+  );
+  const utcMinuteMs = Math.floor(utcMs / 60000) * 60000;
+  return Math.round((zonedAsUtcMs - utcMinuteMs) / 60000);
+}
+
+export function zonedWallTimeToUtcMs(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  timeZone: string = CANONICAL_SCHEDULE_TIMEZONE
+): number {
+  const naiveUtcMs = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
+  const offset1 = getTimezoneOffsetMinutesAt(naiveUtcMs, timeZone);
+  const guess1 = naiveUtcMs - offset1 * 60000;
+  const offset2 = getTimezoneOffsetMinutesAt(guess1, timeZone);
+  return naiveUtcMs - offset2 * 60000;
+}
+
+function getUtcMondayEpochDay(year: number, month: number, day: number): number {
+  const utcMs = Date.UTC(year, month - 1, day);
+  const dow = new Date(utcMs).getUTCDay();
+  const diffToMon = dow === 0 ? 6 : dow - 1;
+  return Math.floor(utcMs / 86400000) - diffToMon;
+}
+
+function addDaysToCalendarYmd(
+  year: number,
+  month: number,
+  day: number,
+  deltaDays: number
+): { year: number; month: number; day: number } {
+  const d = new Date(Date.UTC(year, month - 1, day + deltaDays));
+  return {
+    year: d.getUTCFullYear(),
+    month: d.getUTCMonth() + 1,
+    day: d.getUTCDate(),
+  };
+}
+
+function parseClockTime(timeStr?: string): { hours: number; minutes: number } {
+  const [rawH, rawM] = (timeStr || "18:00").split(":").map(Number);
+  return {
+    hours: Number.isNaN(rawH) ? 18 : rawH,
+    minutes: Number.isNaN(rawM) ? 0 : rawM,
+  };
+}
+
+function computeNextBerlinRecurringSlotSec(params: {
+  targetDay: number;
+  timeStr?: string;
+  freqWeeks: number;
+  startDate?: string;
+  lastIncrementedAt?: number;
+  syncOffsetSec: number;
+  fromMs: number;
+}): number {
+  const {
+    targetDay,
+    timeStr,
+    freqWeeks,
+    startDate,
+    lastIncrementedAt,
+    syncOffsetSec,
+    fromMs,
+  } = params;
+  const { hours, minutes } = parseClockTime(timeStr);
+  const shiftedFromMs = fromMs - syncOffsetSec * 1000;
+  const shiftedFromSec = Math.floor(shiftedFromMs / 1000);
+  const fromParts = getZonedDateParts(shiftedFromMs, CANONICAL_SCHEDULE_TIMEZONE);
+
+  let diffDays = targetDay - fromParts.weekday;
+  if (diffDays < 0) diffDays += 7;
+  const initYmd = addDaysToCalendarYmd(
+    fromParts.year,
+    fromParts.month,
+    fromParts.day,
+    diffDays
+  );
+  let candidateSec = Math.floor(
+    zonedWallTimeToUtcMs(
+      initYmd.year,
+      initYmd.month,
+      initYmd.day,
+      hours,
+      minutes,
+      CANONICAL_SCHEDULE_TIMEZONE
+    ) / 1000
+  );
+  if (candidateSec < shiftedFromSec) {
+    const nextYmd = addDaysToCalendarYmd(initYmd.year, initYmd.month, initYmd.day, 7);
+    candidateSec = Math.floor(
+      zonedWallTimeToUtcMs(
+        nextYmd.year,
+        nextYmd.month,
+        nextYmd.day,
+        hours,
+        minutes,
+        CANONICAL_SCHEDULE_TIMEZONE
+      ) / 1000
+    );
+  }
+
+  let anchorParts: { year: number; month: number; day: number } | null = null;
+  let startAnchorSec = 0;
+
+  const trimmedStart = startDate?.trim();
+  const dateOnlyMatch = trimmedStart
+    ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmedStart)
+    : null;
+  if (dateOnlyMatch) {
+    anchorParts = {
+      year: parseInt(dateOnlyMatch[1], 10),
+      month: parseInt(dateOnlyMatch[2], 10),
+      day: parseInt(dateOnlyMatch[3], 10),
+    };
+    startAnchorSec = Math.floor(
+      zonedWallTimeToUtcMs(
+        anchorParts.year,
+        anchorParts.month,
+        anchorParts.day,
+        0,
+        0,
+        CANONICAL_SCHEDULE_TIMEZONE
+      ) / 1000
+    );
+  } else {
+    const parsedStart = parseLocalDate(startDate);
+    if (parsedStart) {
+      startAnchorSec = Math.floor(parsedStart.getTime() / 1000);
+      anchorParts = getZonedDateParts(
+        parsedStart.getTime(),
+        CANONICAL_SCHEDULE_TIMEZONE
+      );
+    } else if (lastIncrementedAt && lastIncrementedAt > 0) {
+      startAnchorSec = lastIncrementedAt;
+      anchorParts = getZonedDateParts(
+        lastIncrementedAt * 1000,
+        CANONICAL_SCHEDULE_TIMEZONE
+      );
+    }
+  }
+
+  if (anchorParts && startAnchorSec > 0 && !Number.isNaN(startAnchorSec)) {
+    if (freqWeeks > 1) {
+      const startMonday = getUtcMondayEpochDay(
+        anchorParts.year,
+        anchorParts.month,
+        anchorParts.day
+      );
+      const candParts = getZonedDateParts(
+        candidateSec * 1000,
+        CANONICAL_SCHEDULE_TIMEZONE
+      );
+      const candMonday = getUtcMondayEpochDay(
+        candParts.year,
+        candParts.month,
+        candParts.day
+      );
+      const diffWeeks = Math.round((candMonday - startMonday) / 7);
+      let weeksToAdd = 0;
+      if (diffWeeks < 0) {
+        weeksToAdd = Math.abs(diffWeeks);
+      } else {
+        const rem = diffWeeks % freqWeeks;
+        if (rem !== 0) weeksToAdd = freqWeeks - rem;
+      }
+      if (weeksToAdd > 0) {
+        const shiftedYmd = addDaysToCalendarYmd(
+          candParts.year,
+          candParts.month,
+          candParts.day,
+          weeksToAdd * 7
+        );
+        candidateSec = Math.floor(
+          zonedWallTimeToUtcMs(
+            shiftedYmd.year,
+            shiftedYmd.month,
+            shiftedYmd.day,
+            hours,
+            minutes,
+            CANONICAL_SCHEDULE_TIMEZONE
+          ) / 1000
+        );
+      }
+    } else if (startAnchorSec > candidateSec) {
+      let safety = 0;
+      while (candidateSec < startAnchorSec && safety < 260) {
+        const cp = getZonedDateParts(
+          candidateSec * 1000,
+          CANONICAL_SCHEDULE_TIMEZONE
+        );
+        const nextYmd = addDaysToCalendarYmd(cp.year, cp.month, cp.day, 7);
+        candidateSec = Math.floor(
+          zonedWallTimeToUtcMs(
+            nextYmd.year,
+            nextYmd.month,
+            nextYmd.day,
+            hours,
+            minutes,
+            CANONICAL_SCHEDULE_TIMEZONE
+          ) / 1000
+        );
+        safety++;
+      }
+    }
+  }
+
+  let finalSec = candidateSec + syncOffsetSec;
+  const fromSec = Math.floor(fromMs / 1000);
+  if (syncOffsetSec !== 0 && finalSec < fromSec) {
+    let safety = 0;
+    while (finalSec < fromSec && safety < 260) {
+      const baseParts = getZonedDateParts(
+        (finalSec - syncOffsetSec) * 1000,
+        CANONICAL_SCHEDULE_TIMEZONE
+      );
+      const steppedYmd = addDaysToCalendarYmd(
+        baseParts.year,
+        baseParts.month,
+        baseParts.day,
+        freqWeeks * 7
+      );
+      finalSec =
+        Math.floor(
+          zonedWallTimeToUtcMs(
+            steppedYmd.year,
+            steppedYmd.month,
+            steppedYmd.day,
+            hours,
+            minutes,
+            CANONICAL_SCHEDULE_TIMEZONE
+          ) / 1000
+        ) + syncOffsetSec;
+      safety++;
+    }
+  }
+
+  return finalSec;
+}
+
+export interface DeviceTimezoneInfo {
+  timeZone: string;
+  offsetMinutes: number;
+  offsetLabel: string;
+  berlinOffsetMinutes: number;
+  differsFromBerlin: boolean;
+}
+
+export function getDeviceTimezoneInfo(
+  nowMs: number = Date.now()
+): DeviceTimezoneInfo {
+  let timeZone = CANONICAL_SCHEDULE_TIMEZONE;
+  try {
+    timeZone =
+      Intl.DateTimeFormat().resolvedOptions().timeZone ||
+      CANONICAL_SCHEDULE_TIMEZONE;
+  } catch {
+    timeZone = CANONICAL_SCHEDULE_TIMEZONE;
+  }
+
+  const offsetMinutes = -new Date(nowMs).getTimezoneOffset();
+  const berlinOffsetMinutes = getTimezoneOffsetMinutesAt(
+    nowMs,
+    CANONICAL_SCHEDULE_TIMEZONE
+  );
+  const sign = offsetMinutes >= 0 ? "+" : "-";
+  const absMins = Math.abs(offsetMinutes);
+  const hrs = Math.floor(absMins / 60);
+  const mins = absMins % 60;
+  const offsetLabel =
+    mins === 0
+      ? `UTC${sign}${hrs}`
+      : `UTC${sign}${hrs}:${String(mins).padStart(2, "0")}`;
+
+  return {
+    timeZone,
+    offsetMinutes,
+    offsetLabel,
+    berlinOffsetMinutes,
+    differsFromBerlin: offsetMinutes !== berlinOffsetMinutes,
+  };
+}
+
+function countOfflineElapsedCustomSlots(params: {
+  override: CalendarOverride;
+  snapshotAtMs: number;
+  nowSec: number;
+  intervalSec: number;
+  freqWeeks: number;
+  syncOffsetSec: number;
+  effectiveTargetDay?: number;
+  effectiveTimeStr: string;
+}): number {
+  const {
+    override,
+    snapshotAtMs,
+    nowSec,
+    intervalSec,
+    freqWeeks,
+    syncOffsetSec,
+    effectiveTargetDay,
+    effectiveTimeStr,
+  } = params;
+
+  const snapshotSec = Math.floor(snapshotAtMs / 1000);
+  const anchorAfterSec = Math.max(
+    snapshotSec,
+    Number(override.lastIncrementedAt) || 0
+  );
+  if (anchorAfterSec >= nowSec) return 0;
+
+  let elapsed = 0;
+
+  if (typeof override.airingAt === "number" && override.airingAt > 0) {
+    let slot = override.airingAt + syncOffsetSec;
+    const isRecurring =
+      (effectiveTargetDay !== undefined && effectiveTargetDay >= 0) ||
+      Boolean(override.releaseFrequency && override.releaseFrequency >= 1);
+
+    if (isRecurring) {
+      let safety = 0;
+      while (slot <= anchorAfterSec && safety < 520) {
+        slot += intervalSec;
+        safety++;
+      }
+      while (slot <= nowSec && elapsed < 52) {
+        elapsed++;
+        slot += intervalSec;
+      }
+      return elapsed;
+    }
+
+    if (slot > anchorAfterSec && slot <= nowSec) {
+      return 1;
+    }
+    return 0;
+  }
+
+  if (
+    effectiveTargetDay !== undefined &&
+    effectiveTargetDay >= 0 &&
+    effectiveTargetDay <= 6
+  ) {
+    let cursorMs = (anchorAfterSec + 1) * 1000;
+    while (elapsed < 52) {
+      const slotSec = computeNextBerlinRecurringSlotSec({
+        targetDay: effectiveTargetDay,
+        timeStr: effectiveTimeStr,
+        freqWeeks,
+        startDate: override.startDate,
+        lastIncrementedAt: override.lastIncrementedAt,
+        syncOffsetSec,
+        fromMs: cursorMs,
+      });
+      if (slotSec > nowSec) break;
+      elapsed++;
+      cursorMs = (slotSec + 60) * 1000;
+    }
+  }
+
+  return elapsed;
+}
+
 function getMondayStartOfWeekMs(timestampMs: number): number {
   const d = new Date(timestampMs);
   const day = d.getDay(); // 0=Sun..6=Sat
@@ -273,9 +739,19 @@ function getAniListEndAnchorSec(
   syncOffsetSec: number = 0
 ): number | null {
   if (!endDate?.year) return null;
-  const [rawH, rawM] = (weeklyTimeStr || "18:00").split(":").map(Number);
-  const hours = Number.isNaN(rawH) ? 18 : rawH;
-  const minutes = Number.isNaN(rawM) ? 0 : rawM;
+  const { hours, minutes } = parseClockTime(weeklyTimeStr);
+  if (isNativeApp()) {
+    const utcMs = zonedWallTimeToUtcMs(
+      endDate.year,
+      endDate.month || 1,
+      endDate.day || 1,
+      hours,
+      minutes,
+      CANONICAL_SCHEDULE_TIMEZONE
+    );
+    if (Number.isNaN(utcMs)) return null;
+    return Math.floor(utcMs / 1000) + syncOffsetSec;
+  }
   const d = new Date(
     endDate.year,
     (endDate.month || 1) - 1,
@@ -327,11 +803,14 @@ export function computeWorkReleaseInfo(params: {
     manual_available_eps?: number | null;
   } | null;
   nowMs?: number;
+  offlineSnapshotAtMs?: number | null;
 }): ComputedWorkReleaseInfo {
   const { media, override, pauseInfo, userWork } = params;
   const nowMs = params.nowMs ?? Date.now();
   const nowSec = Math.floor(nowMs / 1000);
   const nowIso = new Date(nowMs).toISOString();
+  const isNative = isNativeApp();
+  const nativeOffline = isNativeOffline();
 
   const isAnime = media?.type !== "MANGA";
   const currentEp = Number(userWork?.current_episode) || 0;
@@ -368,6 +847,12 @@ export function computeWorkReleaseInfo(params: {
   } else if (isFlexible) {
     flexibleRangeLabel = "Ungefährer Zeitraum";
   }
+
+  const effectiveTargetDay =
+    isFlexible && override?.flexibleDayRange?.minDay !== undefined
+      ? override.flexibleDayRange.minDay
+      : override?.weeklyDay;
+  const effectiveTimeStr = override?.weeklyTime || "18:00";
 
   // 1. Compute total limit (max episodes / chapters)
   let totalLimit: number | null = null;
@@ -421,7 +906,41 @@ export function computeWorkReleaseInfo(params: {
   };
 
   if (override?.manualAvailableEps != null) {
-    const rawManual = Math.max(0, Number(override.manualAvailableEps));
+    let rawManual = Math.max(0, Number(override.manualAvailableEps));
+    if (
+      nativeOffline &&
+      !isGlobalPaused &&
+      !isUserPaused &&
+      media?.status !== "FINISHED" &&
+      media?.status !== "CANCELLED" &&
+      media?.status !== "NOT_YET_RELEASED"
+    ) {
+      let snapshotAtMs = params.offlineSnapshotAtMs ?? null;
+      if (snapshotAtMs == null && override.work_id) {
+        const singleTs = getNativeFsSnapshotTimestamp(
+          `fs:calendar_override:${override.work_id}`
+        );
+        const batchTs = getNativeFsSnapshotTimestamp("fs:calendar_overrides");
+        if (singleTs != null && batchTs != null) {
+          snapshotAtMs = Math.max(singleTs, batchTs);
+        } else {
+          snapshotAtMs = singleTs ?? batchTs;
+        }
+      }
+      if (snapshotAtMs != null && snapshotAtMs < nowMs) {
+        rawManual += countOfflineElapsedCustomSlots({
+          override,
+          snapshotAtMs,
+          nowSec,
+          intervalSec,
+          freqWeeks,
+          syncOffsetSec: isAnime ? syncOffsetSec : 0,
+          effectiveTargetDay,
+          effectiveTimeStr,
+        });
+      }
+    }
+
     isManualAvail = true;
     hasKnownAvailableLimit = true;
     if (
@@ -463,12 +982,27 @@ export function computeWorkReleaseInfo(params: {
     if (shiftedNext > 0) {
       if (shiftedNext <= nowSec) {
         // Stale AniList cache: the shifted episode has already aired
-        const subAvailable = nextEpNum;
-        availableEpisodes = Math.max(0, subAvailable - offset);
-        aniListNextEpForUser = Math.max(1, nextEpNum + 1 - offset);
-        let rolled = shiftedNext;
-        while (rolled <= nowSec) rolled += intervalSec;
-        aniListShiftedNextAiringAt = rolled;
+        if (isNative && !isGlobalPaused && !isUserPaused && media.status === "RELEASING") {
+          const extraIntervals = Math.min(
+            52,
+            Math.floor((nowSec - shiftedNext) / intervalSec)
+          );
+          const subAvailable = nextEpNum + extraIntervals;
+          availableEpisodes = Math.max(0, subAvailable - offset);
+          aniListNextEpForUser = Math.max(
+            1,
+            nextEpNum + extraIntervals + 1 - offset
+          );
+          aniListShiftedNextAiringAt =
+            shiftedNext + (extraIntervals + 1) * intervalSec;
+        } else {
+          const subAvailable = nextEpNum;
+          availableEpisodes = Math.max(0, subAvailable - offset);
+          aniListNextEpForUser = Math.max(1, nextEpNum + 1 - offset);
+          let rolled = shiftedNext;
+          while (rolled <= nowSec) rolled += intervalSec;
+          aniListShiftedNextAiringAt = rolled;
+        }
       } else {
         // If syncOffsetDays pushes the airing date forward across a week boundary,
         // account for any still-pending Dub episode from the previous Sub week
@@ -526,12 +1060,6 @@ export function computeWorkReleaseInfo(params: {
   let computedAiringAt: number | undefined = undefined;
   let source: ComputedWorkReleaseInfo["source"] = "NONE";
 
-  const effectiveTargetDay =
-    isFlexible && override?.flexibleDayRange?.minDay !== undefined
-      ? override.flexibleDayRange.minDay
-      : override?.weeklyDay;
-  const effectiveTimeStr = override?.weeklyTime || "18:00";
-
   // Priority A: Exact custom timer (airingAt)
   if (typeof override?.airingAt === "number" && override.airingAt > 0) {
     const baseAiringAt = override.airingAt + (isAnime ? syncOffsetSec : 0);
@@ -562,63 +1090,76 @@ export function computeWorkReleaseInfo(params: {
     effectiveTargetDay >= 0 &&
     effectiveTargetDay <= 6
   ) {
-    const [rawH, rawM] = effectiveTimeStr.split(":").map(Number);
-    const hours = Number.isNaN(rawH) ? 18 : rawH;
-    const minutes = Number.isNaN(rawM) ? 0 : rawM;
+    if (isNative) {
+      computedAiringAt = computeNextBerlinRecurringSlotSec({
+        targetDay: effectiveTargetDay,
+        timeStr: effectiveTimeStr,
+        freqWeeks,
+        startDate: override?.startDate,
+        lastIncrementedAt: override?.lastIncrementedAt,
+        syncOffsetSec: isAnime ? syncOffsetSec : 0,
+        fromMs: nowMs,
+      });
+      source = "RECURRING_CUSTOM";
+    } else {
+      const [rawH, rawM] = effectiveTimeStr.split(":").map(Number);
+      const hours = Number.isNaN(rawH) ? 18 : rawH;
+      const minutes = Number.isNaN(rawM) ? 0 : rawM;
 
-    const candidate = new Date(nowMs);
-    candidate.setHours(hours, minutes, 0, 0);
-    const currentDay = candidate.getDay();
+      const candidate = new Date(nowMs);
+      candidate.setHours(hours, minutes, 0, 0);
+      const currentDay = candidate.getDay();
 
-    let diffDays = effectiveTargetDay - currentDay;
-    if (diffDays < 0) diffDays += 7;
-    if (diffDays === 0 && candidate.getTime() < nowMs) {
-      diffDays += 7;
-    }
+      let diffDays = effectiveTargetDay - currentDay;
+      if (diffDays < 0) diffDays += 7;
+      if (diffDays === 0 && candidate.getTime() < nowMs) {
+        diffDays += 7;
+      }
 
-    candidate.setDate(candidate.getDate() + diffDays);
-    let candidateSec = Math.floor(candidate.getTime() / 1000);
+      candidate.setDate(candidate.getDate() + diffDays);
+      let candidateSec = Math.floor(candidate.getTime() / 1000);
 
-    // Anchor calculation for multi-week intervals or future startDate (timezone-safe!)
-    const parsedStart = parseLocalDate(override?.startDate);
-    const startAnchorSec = parsedStart
-      ? Math.floor(parsedStart.getTime() / 1000)
-      : override?.lastIncrementedAt || 0;
+      // Anchor calculation for multi-week intervals or future startDate (timezone-safe!)
+      const parsedStart = parseLocalDate(override?.startDate);
+      const startAnchorSec = parsedStart
+        ? Math.floor(parsedStart.getTime() / 1000)
+        : override?.lastIncrementedAt || 0;
 
-    if (startAnchorSec > 0 && !Number.isNaN(startAnchorSec)) {
-      if (freqWeeks > 1) {
-        const startMondayMs = getMondayStartOfWeekMs(startAnchorSec * 1000);
-        const compMondayMs = getMondayStartOfWeekMs(candidateSec * 1000);
-        const diffWeeks = Math.round(
-          (compMondayMs - startMondayMs) / (7 * 24 * 3600 * 1000)
-        );
+      if (startAnchorSec > 0 && !Number.isNaN(startAnchorSec)) {
+        if (freqWeeks > 1) {
+          const startMondayMs = getMondayStartOfWeekMs(startAnchorSec * 1000);
+          const compMondayMs = getMondayStartOfWeekMs(candidateSec * 1000);
+          const diffWeeks = Math.round(
+            (compMondayMs - startMondayMs) / (7 * 24 * 3600 * 1000)
+          );
 
-        let weeksToAdd = 0;
-        if (diffWeeks < 0) {
-          weeksToAdd = Math.abs(diffWeeks);
-        } else {
-          const remainder = diffWeeks % freqWeeks;
-          if (remainder !== 0) {
-            weeksToAdd = freqWeeks - remainder;
+          let weeksToAdd = 0;
+          if (diffWeeks < 0) {
+            weeksToAdd = Math.abs(diffWeeks);
+          } else {
+            const remainder = diffWeeks % freqWeeks;
+            if (remainder !== 0) {
+              weeksToAdd = freqWeeks - remainder;
+            }
+          }
+          candidateSec += weeksToAdd * 7 * 24 * 3600;
+        } else if (startAnchorSec > candidateSec) {
+          while (candidateSec < startAnchorSec) {
+            candidateSec += 7 * 24 * 3600;
           }
         }
-        candidateSec += weeksToAdd * 7 * 24 * 3600;
-      } else if (startAnchorSec > candidateSec) {
-        while (candidateSec < startAnchorSec) {
-          candidateSec += 7 * 24 * 3600;
+      }
+
+      if (isAnime && syncOffsetSec !== 0) {
+        candidateSec += syncOffsetSec;
+        while (candidateSec < nowSec) {
+          candidateSec += intervalSec;
         }
       }
-    }
 
-    if (isAnime && syncOffsetSec !== 0) {
-      candidateSec += syncOffsetSec;
-      while (candidateSec < nowSec) {
-        candidateSec += intervalSec;
-      }
+      computedAiringAt = candidateSec;
+      source = "RECURRING_CUSTOM";
     }
-
-    computedAiringAt = candidateSec;
-    source = "RECURRING_CUSTOM";
   }
 
   // Priority C: AniList nextAiringEpisode fallback (shifted by personal sync_offset_days)
@@ -689,4 +1230,165 @@ export function computeWorkReleaseInfo(params: {
     dubRemainingEpisodes,
     source: hasSchedule ? source : "NONE",
   };
+}
+
+export interface UpcomingReleaseOccurrence {
+  workId: string;
+  title: string;
+  mediaType: "ANIME" | "MANGA";
+  episodeNumber: number;
+  airingAtSec: number;
+  isFlexible: boolean;
+  isStaggeredDubEnding: boolean;
+}
+
+export function collectUpcomingReleaseOccurrences(params: {
+  userWorks: UserWork[];
+  aniListDetails: Record<string, AniListMedia>;
+  calendarOverrides: Record<string, CalendarOverride>;
+  pausedWorksMap: Record<string, WorkPauseRecord>;
+  nowMs?: number;
+  horizonDays?: number;
+  maxPerWork?: number;
+  maxTotal?: number;
+}): UpcomingReleaseOccurrence[] {
+  const {
+    userWorks,
+    aniListDetails,
+    calendarOverrides,
+    pausedWorksMap,
+    horizonDays = 14,
+    maxPerWork = 4,
+    maxTotal = 48,
+  } = params;
+
+  const nowMs = params.nowMs ?? Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
+  const minTriggerSec = nowSec + 15;
+  const horizonEndSec = nowSec + horizonDays * 86400;
+  const results: UpcomingReleaseOccurrence[] = [];
+
+  for (const uWork of userWorks) {
+    if (uWork.status !== "CURRENT") continue;
+    const media = aniListDetails[uWork.work_id];
+    if (!media) continue;
+
+    const override = calendarOverrides[uWork.work_id];
+    const pauseInfo = pausedWorksMap[uWork.work_id];
+    const first = computeWorkReleaseInfo({
+      media,
+      override,
+      pauseInfo,
+      userWork: uWork,
+      nowMs,
+    });
+
+    if (!first.hasSchedule || !first.airingAt || first.isIndefinitePause) {
+      continue;
+    }
+
+    let totalLimit: number | null = null;
+    if (override?.manualMaxEpisode != null && Number(override.manualMaxEpisode) > 0) {
+      totalLimit = Number(override.manualMaxEpisode);
+    } else if (
+      uWork.manual_max_episode != null &&
+      Number(uWork.manual_max_episode) > 0
+    ) {
+      totalLimit = Number(uWork.manual_max_episode);
+    } else if (media.type === "MANGA" && Number(media.chapters) > 0) {
+      totalLimit = Number(media.chapters);
+    } else if (media.type !== "MANGA" && Number(media.episodes) > 0) {
+      totalLimit = Number(media.episodes);
+    }
+
+    const mediaType: "ANIME" | "MANGA" =
+      media.type === "MANGA" ? "MANGA" : "ANIME";
+    const title = getAniListTitle(media, `Werk #${uWork.work_id}`);
+    const currentEp = Number(uWork.current_episode) || 0;
+    const intervalSec = first.frequencyWeeks * 7 * 86400;
+
+    const hasExplicitRepeat =
+      override?.weeklyDay !== undefined ||
+      (override?.rhythmType === "flexible" &&
+        override?.flexibleDayRange?.minDay !== undefined) ||
+      (override?.releaseFrequency !== undefined &&
+        Number(override.releaseFrequency) >= 1);
+    const canRepeat =
+      first.source === "RECURRING_CUSTOM" ||
+      first.source === "ANILIST" ||
+      (first.source === "EXACT_TIMER" && hasExplicitRepeat);
+    const hasRecurringBerlinDay =
+      first.source === "RECURRING_CUSTOM" &&
+      (override?.weeklyDay !== undefined ||
+        override?.flexibleDayRange?.minDay !== undefined);
+
+    const pauseUntilSec =
+      pauseInfo?.paused && pauseInfo.paused_until
+        ? Math.floor(new Date(pauseInfo.paused_until).getTime() / 1000)
+        : null;
+
+    let slotSec = first.airingAt;
+    for (let step = 0; step < maxPerWork; step++) {
+      if (step > 0) {
+        if (!canRepeat) break;
+        if (hasRecurringBerlinDay) {
+          const nextInfo = computeWorkReleaseInfo({
+            media,
+            override,
+            pauseInfo,
+            userWork: uWork,
+            nowMs: (slotSec + 60) * 1000,
+          });
+          if (!nextInfo.hasSchedule || !nextInfo.airingAt) break;
+          slotSec = nextInfo.airingAt;
+        } else {
+          slotSec += intervalSec;
+          if (pauseUntilSec != null && !Number.isNaN(pauseUntilSec)) {
+            while (slotSec <= pauseUntilSec) {
+              slotSec += intervalSec;
+            }
+          }
+        }
+      }
+
+      if (slotSec > horizonEndSec) break;
+      if (first.isStaggeredDubEnding && step >= first.dubRemainingEpisodes) {
+        break;
+      }
+
+      const episodeNumber = first.nextEpisodeNumber + step;
+      if (totalLimit != null && episodeNumber > totalLimit) break;
+
+      if (slotSec < minTriggerSec) {
+        if (!canRepeat) break;
+        continue;
+      }
+
+      if (
+        pauseInfo?.paused &&
+        pauseInfo.paused_until &&
+        new Date(slotSec * 1000).toISOString() <= pauseInfo.paused_until
+      ) {
+        if (!canRepeat) break;
+        continue;
+      }
+
+      if (episodeNumber > currentEp) {
+        results.push({
+          workId: uWork.work_id,
+          title,
+          mediaType,
+          episodeNumber,
+          airingAtSec: slotSec,
+          isFlexible: first.isFlexible,
+          isStaggeredDubEnding: first.isStaggeredDubEnding,
+        });
+      }
+
+      if (!canRepeat) break;
+    }
+  }
+
+  results.sort((a, b) => a.airingAtSec - b.airingAtSec);
+  return results.slice(0, maxTotal);
 }

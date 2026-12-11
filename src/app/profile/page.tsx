@@ -11,6 +11,10 @@ import {
   ChevronUp,
   Palette,
   Check,
+  Smartphone,
+  RefreshCw,
+  LayoutGrid,
+  Plus,
 } from "lucide-react";
 import { auth } from "@/lib/firebase";
 import { signOut, onAuthStateChanged, User } from "firebase/auth";
@@ -30,6 +34,36 @@ import { ProfileStats } from "@/components/ui/ProfileStats";
 import { UserProfile, UserWork } from "@/types/database";
 import { AniListMedia, getAniListTitle } from "@/types/anilist";
 import { toast } from "@/lib/ui-feedback";
+import { useIsNativeApp, workHref, apiUrl } from "@/lib/platform";
+import { format } from "date-fns";
+import { de } from "date-fns/locale";
+import {
+  getCalendarOverrides,
+  getDeviceTimezoneInfo,
+  type DeviceTimezoneInfo,
+} from "@/lib/db/calendar";
+import { getPausedWorksMap } from "@/lib/db/pauses";
+import {
+  checkOtaUpdate,
+  getInstalledOtaInfo,
+  runNativeConnectionDiagnostics,
+  signOutNativeGoogle,
+} from "@/lib/nativeBridge";
+import {
+  cancelAllNativeReleaseNotifications,
+  getNativeReleaseNotificationStatus,
+  rescheduleNativeReleaseNotificationsFromCache,
+  scheduleTestOfflineReleaseNotification,
+  setLocalReleaseNotifsEnabled,
+  type NativeReleaseNotificationStatus,
+} from "@/lib/nativeReleaseNotifications";
+import {
+  getNativeWidgetStatus,
+  pinNativeWidget,
+  syncNativeWidgetsFromCache,
+  type AniPulseWidgetKind,
+  type AniPulseWidgetStatus,
+} from "@/lib/nativeWidgets";
 import { AccountPasswordPanel } from "@/components/ui/AccountPasswordPanel";
 
 interface FavoriteWorkDetails extends AniListMedia {
@@ -56,7 +90,7 @@ function FavoriteItem({
 
       {workDetails ? (
         <Link
-          href={`/work/${id}`}
+          href={workHref(id)}
           className="absolute inset-0 block h-full w-full group"
         >
           {cover ? (
@@ -86,12 +120,34 @@ export default function ProfilePage() {
   const contentType = useAppStore((s) => s.contentType);
   const accentTheme = useAppStore((s) => s.accentTheme);
   const setAccentTheme = useAppStore((s) => s.setAccentTheme);
+  const reloadTrigger = useAppStore((s) => s.reloadTrigger);
 
   const [user, setUser] = useState<User | null>(null);
   const [dbUser, setDbUser] = useState<UserProfile | null>(null);
   const [isPushEnabled, setIsPushEnabled] = useState(false);
   const [showPushSection, setShowPushSection] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const nativeApp = useIsNativeApp();
+  const [otaInfo, setOtaInfo] = useState<{
+    appVersion: string;
+    bundleVersion: string;
+    nativeVersion: string;
+  } | null>(null);
+  const [otaChecking, setOtaChecking] = useState(false);
+  const [otaStatusText, setOtaStatusText] = useState<string | null>(null);
+  const [otaStatusError, setOtaStatusError] = useState(false);
+  const [diagChecking, setDiagChecking] = useState(false);
+  const [diagText, setDiagText] = useState<string | null>(null);
+  const [localNotifStatus, setLocalNotifStatus] =
+    useState<NativeReleaseNotificationStatus | null>(null);
+  const [localNotifBusy, setLocalNotifBusy] = useState(false);
+  const [deviceTzInfo, setDeviceTzInfo] = useState<DeviceTimezoneInfo | null>(
+    null
+  );
+  const [widgetStatus, setWidgetStatus] = useState<AniPulseWidgetStatus | null>(
+    null
+  );
+  const [widgetSyncBusy, setWidgetSyncBusy] = useState(false);
 
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [editUsername, setEditUsername] = useState("");
@@ -109,6 +165,19 @@ export default function ProfilePage() {
     Record<string, AniListMedia>
   >({});
   const [onlyMalOpen, setOnlyMalOpen] = useState(false);
+
+  useEffect(() => {
+    if (!nativeApp) return;
+    getInstalledOtaInfo().then(setOtaInfo).catch(() => {});
+    getNativeReleaseNotificationStatus()
+      .then(setLocalNotifStatus)
+      .catch(() => {});
+    getNativeWidgetStatus().then(setWidgetStatus).catch(() => {});
+    const timer = window.setTimeout(() => {
+      setDeviceTzInfo(getDeviceTimezoneInfo());
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [nativeApp, reloadTrigger]);
 
   useEffect(() => {
     if (!auth) return;
@@ -141,6 +210,11 @@ export default function ProfilePage() {
         } else {
           setAniListDetails({});
         }
+        if (nativeApp) {
+          getNativeReleaseNotificationStatus()
+            .then(setLocalNotifStatus)
+            .catch(() => {});
+        }
       } else {
         setDbUser(null);
         setAllWorks([]);
@@ -150,9 +224,12 @@ export default function ProfilePage() {
       }
     });
     return () => unsubscribe();
-  }, []);
+  }, [nativeApp]);
 
   const handleLogout = async () => {
+    if (nativeApp) {
+      await signOutNativeGoogle();
+    }
     if (auth) {
       await signOut(auth);
       router.push("/login");
@@ -161,9 +238,23 @@ export default function ProfilePage() {
 
   const handleToggle = async (key: keyof typeof notifySettings) => {
     if (!user) return;
-    const newSettings = { ...notifySettings, [key]: !notifySettings[key] };
+    const prevSettings = notifySettings;
+    const newSettings = { ...prevSettings, [key]: !prevSettings[key] };
     setNotifySettings(newSettings);
-    await updateNotificationSettings(user.uid, newSettings);
+    try {
+      await updateNotificationSettings(user.uid, newSettings);
+      if (nativeApp && key === "releases") {
+        rescheduleNativeReleaseNotificationsFromCache(user.uid, {
+          releasesEnabledOverride: newSettings.releases,
+        })
+          .then(() =>
+            getNativeReleaseNotificationStatus().then(setLocalNotifStatus)
+          )
+          .catch(() => {});
+      }
+    } catch {
+      setNotifySettings(prevSettings);
+    }
   };
 
   const handleThemeChange = (theme: AccentTheme) => {
@@ -184,6 +275,7 @@ export default function ProfilePage() {
         setIsPushEnabled(true);
         toast.success("Push-Benachrichtigungen erfolgreich repariert!");
       } else if (
+        !nativeApp &&
         typeof Notification !== "undefined" &&
         Notification.permission === "denied"
       ) {
@@ -192,12 +284,16 @@ export default function ProfilePage() {
         );
       } else {
         toast.error(
-          "Fehler beim Reparieren der Push-Benachrichtigungen. Bitte prüfe die Browser-Berechtigungen."
+          "Fehler beim Reparieren der Push-Benachrichtigungen. Bitte prüfe die Berechtigungen."
         );
       }
     } catch (e) {
       console.error(e);
-      toast.error("Fehler beim Reparieren der Push-Benachrichtigungen.");
+      toast.error(
+        e instanceof Error
+          ? e.message
+          : "Fehler beim Reparieren der Push-Benachrichtigungen."
+      );
     } finally {
       setIsSaving(false);
     }
@@ -212,6 +308,7 @@ export default function ProfilePage() {
         setIsPushEnabled(true);
         toast.success("Push-Benachrichtigungen aktiviert!");
       } else if (
+        !nativeApp &&
         typeof Notification !== "undefined" &&
         Notification.permission === "denied"
       ) {
@@ -230,6 +327,209 @@ export default function ProfilePage() {
       );
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleManualOtaCheck = async () => {
+    if (!nativeApp || otaChecking) return;
+    setOtaChecking(true);
+    setOtaStatusText(null);
+    setOtaStatusError(false);
+    try {
+      const res = await checkOtaUpdate({ silent: false });
+      setOtaStatusText(res.message);
+      if (res.status === "error") {
+        setOtaStatusError(true);
+        toast.error(res.message);
+      } else if (res.status === "updated") {
+        toast.success(res.message);
+      } else {
+        toast.info(res.message);
+      }
+      const latestInfo = await getInstalledOtaInfo().catch(() => null);
+      if (latestInfo) setOtaInfo(latestInfo);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Update-Prüfung fehlgeschlagen.";
+      setOtaStatusText(msg);
+      setOtaStatusError(true);
+      toast.error(msg);
+    } finally {
+      setOtaChecking(false);
+    }
+  };
+
+  const handleRunDiagnostics = async () => {
+    if (!nativeApp || diagChecking) return;
+    setDiagChecking(true);
+    try {
+      const result = await runNativeConnectionDiagnostics();
+      setDiagText(result);
+    } catch (err) {
+      setDiagText(
+        err instanceof Error ? `Diagnose-Fehler: ${err.message}` : "Diagnose fehlgeschlagen."
+      );
+    } finally {
+      setDiagChecking(false);
+    }
+  };
+
+  const handleToggleLocalReleaseNotifs = async () => {
+    if (!nativeApp || localNotifBusy) return;
+    const currentlyEnabled = localNotifStatus?.enabled ?? true;
+    const nextEnabled = !currentlyEnabled;
+    setLocalNotifBusy(true);
+    try {
+      setLocalReleaseNotifsEnabled(nextEnabled);
+      if (nextEnabled) {
+        if (!user) {
+          toast.info(
+            "Bitte melde dich einmal an, damit Release-Termine geplant werden können."
+          );
+        } else {
+          if (typeof navigator !== "undefined" && navigator.onLine) {
+            await Promise.allSettled([
+              getCalendarOverrides(),
+              getPausedWorksMap(),
+            ]);
+          }
+          const res = await rescheduleNativeReleaseNotificationsFromCache(
+            user.uid,
+            { requestPermissionIfNeeded: true }
+          );
+          if (res.permissionDenied) {
+            setLocalReleaseNotifsEnabled(false);
+            toast.error(
+              "Bitte erlaube Benachrichtigungen in den Android-App-Einstellungen."
+            );
+          } else {
+            toast.success(
+              `Offline-Release-Benachrichtigungen aktiv (${res.scheduled} geplant).`
+            );
+          }
+        }
+      } else {
+        await cancelAllNativeReleaseNotifications();
+        toast.info("Offline-Release-Benachrichtigungen deaktiviert.");
+      }
+      const latestStatus = await getNativeReleaseNotificationStatus();
+      setLocalNotifStatus(latestStatus);
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Offline-Benachrichtigungen konnten nicht umgestellt werden."
+      );
+    } finally {
+      setLocalNotifBusy(false);
+    }
+  };
+
+  const handleRescheduleLocalNotifs = async () => {
+    if (!nativeApp || localNotifBusy) return;
+    if (!user) {
+      toast.info("Bitte zuerst einloggen.");
+      return;
+    }
+    setLocalNotifBusy(true);
+    try {
+      if (typeof navigator !== "undefined" && navigator.onLine) {
+        await Promise.allSettled([getCalendarOverrides(), getPausedWorksMap()]);
+      }
+      const res = await rescheduleNativeReleaseNotificationsFromCache(user.uid, {
+        requestPermissionIfNeeded: true,
+      });
+      const latestStatus = await getNativeReleaseNotificationStatus();
+      setLocalNotifStatus(latestStatus);
+      if (res.permissionDenied) {
+        toast.error(
+          "Benachrichtigungs-Berechtigung in Android nicht erteilt."
+        );
+      } else {
+        toast.success(
+          `${res.scheduled} Release-Benachrichtigung(en) für die nächsten 14 Tage geplant.`
+        );
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Neuplanung der Benachrichtigungen fehlgeschlagen."
+      );
+    } finally {
+      setLocalNotifBusy(false);
+    }
+  };
+
+  const handleTestLocalNotif = async () => {
+    if (!nativeApp || localNotifBusy) return;
+    setLocalNotifBusy(true);
+    try {
+      const res = await scheduleTestOfflineReleaseNotification(5);
+      toast.success(
+        res.exact
+          ? "Test-Benachrichtigung in 5 Sek. geplant — sperre jetzt das Handy oder teste den Flugmodus."
+          : "Test-Benachrichtigung in 5 Sek. geplant (Hinweis: Ohne ‚Alarme & Erinnerungen‘-Freigabe kann Android im Energiesparmodus leicht verzögern)."
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Test-Benachrichtigung fehlgeschlagen."
+      );
+    } finally {
+      setLocalNotifBusy(false);
+    }
+  };
+
+  const handleSyncWidgets = async () => {
+    if (!nativeApp || widgetSyncBusy) return;
+    setWidgetSyncBusy(true);
+    try {
+      const ok = await syncNativeWidgetsFromCache(user?.uid ?? null, {
+        force: true,
+      });
+      const latest = await getNativeWidgetStatus().catch(() => null);
+      if (latest) setWidgetStatus(latest);
+      if (ok) {
+        toast.success("Home-Screen Widgets wurden aktualisiert.");
+      } else {
+        toast.info("Widget-Daten werden beim nächsten Laden synchronisiert.");
+      }
+    } catch {
+      toast.error("Widgets konnten nicht aktualisiert werden.");
+    } finally {
+      setWidgetSyncBusy(false);
+    }
+  };
+
+  const handlePinWidget = async (
+    kind: AniPulseWidgetKind,
+    label: string
+  ) => {
+    if (!nativeApp || widgetSyncBusy) return;
+    setWidgetSyncBusy(true);
+    try {
+      await syncNativeWidgetsFromCache(user?.uid ?? null, { force: true });
+      const res = await pinNativeWidget(kind);
+      if (!res.supported || !res.requested) {
+        toast.info(
+          `Dein Launcher blockiert direktes Anheften — füge „${label}“ über langes Tippen auf den Startbildschirm → Widgets hinzu.`
+        );
+      } else {
+        toast.success(
+          `System-Dialog zum Hinzufügen von „${label}“ geöffnet.`
+        );
+      }
+      window.setTimeout(() => {
+        getNativeWidgetStatus().then(setWidgetStatus).catch(() => {});
+      }, 1500);
+    } catch {
+      toast.info(
+        `Füge „${label}“ über langes Tippen auf den Startbildschirm → Widgets hinzu.`
+      );
+    } finally {
+      setWidgetSyncBusy(false);
     }
   };
 
@@ -638,7 +938,7 @@ export default function ProfilePage() {
                         let totalSent = 0;
                         for (let i = 0; i < testScenarios.length; i++) {
                           const item = testScenarios[i];
-                          const res = await fetch("/api/notify", {
+                          const res = await fetch(apiUrl("/api/notify"), {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
@@ -710,7 +1010,8 @@ export default function ProfilePage() {
                 </p>
               )}
 
-              {typeof window !== "undefined" &&
+              {!nativeApp &&
+                typeof window !== "undefined" &&
                 typeof Notification !== "undefined" &&
                 Notification.permission !== "granted" &&
                 isPushEnabled && (
@@ -859,6 +1160,256 @@ export default function ProfilePage() {
         </section>
       )}
 
+      {nativeApp && (
+        <section className="bg-surface-elevated border border-gray-800 rounded-2xl p-4 shadow-lg">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Smartphone size={18} className="text-accent-text shrink-0" />
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-white">
+                  Android-App &amp; Updates
+                </h3>
+                <p className="text-[11px] text-gray-400 truncate mt-0.5">
+                  Version {otaInfo?.appVersion || "2.0.1"} · Bundle:{" "}
+                  {otaInfo?.bundleVersion || "builtin"}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleManualOtaCheck}
+              disabled={otaChecking}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-accent-soft hover:bg-accent-soft-hover border border-accent-border px-3 py-2 text-xs font-bold text-accent-light transition disabled:opacity-50 shrink-0"
+            >
+              <RefreshCw
+                size={14}
+                className={otaChecking ? "animate-spin" : ""}
+              />
+              {otaChecking ? "Prüft..." : "Nach Updates suchen"}
+            </button>
+          </div>
+          {otaStatusText && (
+            <p
+              className={`mt-2.5 text-xs rounded-xl px-3 py-2 border ${
+                otaStatusError
+                  ? "bg-rose-500/10 border-rose-500/30 text-rose-200"
+                  : "bg-surface-inset border-gray-800 text-gray-300"
+              }`}
+            >
+              {otaStatusText}
+            </p>
+          )}
+          <div className="mt-3 pt-3 border-t border-gray-800/80 flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={handleRunDiagnostics}
+              disabled={diagChecking}
+              className="self-start inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-surface-inset hover:bg-gray-800 px-3 py-1.5 text-[11px] font-semibold text-gray-200 transition disabled:opacity-50"
+            >
+              <RefreshCw
+                size={12}
+                className={diagChecking ? "animate-spin" : ""}
+              />
+              {diagChecking ? "Prüft Verbindung..." : "Verbindung prüfen"}
+            </button>
+            {diagText && (
+              <pre className="text-[11px] leading-relaxed whitespace-pre-wrap break-words rounded-xl border border-gray-800 bg-surface-inset px-3 py-2 text-gray-300 font-mono">
+                {diagText}
+              </pre>
+            )}
+          </div>
+
+          <div className="mt-3 pt-3 border-t border-gray-800/80 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <Bell size={13} className="text-accent-text shrink-0" />
+                  <span>Offline-Release-Benachrichtigungen</span>
+                </div>
+                <p className="text-[11px] text-gray-400 mt-0.5 leading-snug">
+                  Plant bekannte Folgen &amp; Kapitel der nächsten 14 Tage lokal
+                  im Handy (funktioniert auch im Flugmodus).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleToggleLocalReleaseNotifs}
+                disabled={localNotifBusy}
+                aria-label="Offline-Release-Benachrichtigungen umschalten"
+                className={`w-11 h-6 rounded-full transition-colors relative shrink-0 disabled:opacity-50 ${
+                  localNotifStatus?.enabled ?? true
+                    ? "bg-accent"
+                    : "bg-gray-700"
+                }`}
+              >
+                <span
+                  className={`absolute top-1 left-1 bg-white w-4 h-4 rounded-full transition-transform ${
+                    localNotifStatus?.enabled ?? true
+                      ? "translate-x-5"
+                      : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-gray-800/90 bg-surface-inset px-3 py-2 text-[11px] text-gray-300 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Berechtigung:{" "}
+                  <strong
+                    className={
+                      localNotifStatus?.permission === "granted"
+                        ? "text-emerald-300"
+                        : localNotifStatus?.permission === "denied"
+                        ? "text-rose-300"
+                        : "text-amber-300"
+                    }
+                  >
+                    {localNotifStatus?.permission === "granted"
+                      ? "Erlaubt"
+                      : localNotifStatus?.permission === "denied"
+                      ? "Blockiert"
+                      : "Ausstehend"}
+                  </strong>
+                </span>
+                <span>
+                  Geplant:{" "}
+                  <strong className="text-white tabular-nums">
+                    {localNotifStatus?.pendingCount ?? 0}
+                  </strong>
+                </span>
+              </div>
+
+              {localNotifStatus?.nextNotification && (
+                <p className="text-gray-400 truncate">
+                  Nächste:{" "}
+                  <span className="text-gray-200 font-medium">
+                    {localNotifStatus.nextNotification.body ||
+                      localNotifStatus.nextNotification.title}
+                  </span>{" "}
+                  ·{" "}
+                  {format(
+                    new Date(localNotifStatus.nextNotification.atMs),
+                    "EEE dd.MM. HH:mm",
+                    { locale: de }
+                  )}
+                </p>
+              )}
+
+              {deviceTzInfo && (
+                <p className="text-gray-400 leading-snug">
+                  Zeitzone:{" "}
+                  <span className="text-gray-200 font-medium">
+                    {deviceTzInfo.timeZone} ({deviceTzInfo.offsetLabel})
+                  </span>
+                  {deviceTzInfo.differsFromBerlin
+                    ? " · Reise-Modus aktiv (Alarme fest in UTC verankert)"
+                    : " · Termine fest in UTC verankert"}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleRescheduleLocalNotifs}
+                disabled={localNotifBusy}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-surface-inset hover:bg-gray-800 px-3 py-1.5 text-[11px] font-semibold text-gray-200 transition disabled:opacity-50"
+              >
+                <RefreshCw
+                  size={12}
+                  className={localNotifBusy ? "animate-spin" : ""}
+                />
+                Jetzt neu planen
+              </button>
+              <button
+                type="button"
+                onClick={handleTestLocalNotif}
+                disabled={localNotifBusy}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-accent-border bg-accent-soft hover:bg-accent-soft-hover px-3 py-1.5 text-[11px] font-semibold text-accent-light transition disabled:opacity-50"
+              >
+                <Bell size={12} />
+                Test in 5 Sek. (Offline)
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-3 pt-3 border-t border-gray-800/80 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <LayoutGrid size={13} className="text-accent-text shrink-0" />
+                  <span>Home-Screen Widgets</span>
+                </div>
+                <p className="text-[11px] text-gray-400 mt-0.5 leading-snug">
+                  2 Widgets für deinen Android-Startbildschirm (
+                  {widgetStatus?.total ?? 0} aktiv).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleSyncWidgets}
+                disabled={widgetSyncBusy}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-surface-inset hover:bg-gray-800 px-2.5 py-1.5 text-[11px] font-semibold text-gray-200 transition disabled:opacity-50 shrink-0"
+              >
+                <RefreshCw
+                  size={12}
+                  className={widgetSyncBusy ? "animate-spin" : ""}
+                />
+                Aktualisieren
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {(
+                [
+                  {
+                    kind: "releases" as const,
+                    label: "Releases & Folgen",
+                    desc: "Countdowns, offene Folgen & +1 direkt abhaken",
+                    count: widgetStatus?.releases ?? 0,
+                  },
+                  {
+                    kind: "reviews" as const,
+                    label: "Reviews",
+                    desc: "Community-Reviews mit Sortierung & Filter",
+                    count: widgetStatus?.reviews ?? 0,
+                  },
+                ] as const
+              ).map((item) => (
+                <div
+                  key={item.kind}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-gray-800 bg-surface-inset px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white flex items-center gap-1.5">
+                      <span className="truncate">{item.label}</span>
+                      {item.count > 0 && (
+                        <span className="rounded-full bg-accent-soft border border-accent-border px-1.5 py-0.2 text-[10px] font-bold text-accent-light tabular-nums">
+                          {item.count}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[10px] text-gray-400 truncate">
+                      {item.desc}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handlePinWidget(item.kind, item.label)}
+                    disabled={widgetSyncBusy}
+                    className="inline-flex items-center gap-1 rounded-lg border border-accent-border bg-accent-soft hover:bg-accent-soft-hover px-2.5 py-1 text-[11px] font-semibold text-accent-light transition disabled:opacity-50 shrink-0"
+                  >
+                    <Plus size={12} />
+                    Hinzufügen
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
       {user && (
         <section>
           <h3 className="mb-1.5 text-lg font-bold flex items-center gap-2">
@@ -932,7 +1483,7 @@ export default function ProfilePage() {
                     className="flex items-center gap-3 rounded-xl border border-gray-800/90 bg-surface-inset p-2.5 hover:border-gray-700 transition-colors"
                   >
                     <Link
-                      href={`/work/${w.work_id}`}
+                      href={workHref(w.work_id)}
                       className="w-10 h-14 rounded-md overflow-hidden bg-gray-800 shrink-0 block"
                     >
                       {cover ? (
@@ -946,7 +1497,7 @@ export default function ProfilePage() {
 
                     <div className="flex-1 min-w-0">
                       <Link
-                        href={`/work/${w.work_id}`}
+                        href={workHref(w.work_id)}
                         className="text-sm font-semibold text-white hover:text-accent-light transition-colors line-clamp-1 block"
                       >
                         {title}

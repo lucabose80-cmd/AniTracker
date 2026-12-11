@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "@/lib/store";
 import Image from "next/image";
 import Link from "next/link";
+import { workHref } from "@/lib/platform";
 import {
   Search,
   Edit2,
@@ -1182,7 +1183,7 @@ export default function LibraryPage() {
                     className="flex items-center gap-2.5 px-3 py-2 bg-surface-inset/70"
                   >
                     <Link
-                      href={`/work/${seq.id}`}
+                      href={workHref(seq.id)}
                       className="w-8 h-11 rounded overflow-hidden bg-gray-800 shrink-0 block"
                     >
                       {seq.cover && (
@@ -1196,7 +1197,7 @@ export default function LibraryPage() {
 
                     <div className="flex-1 min-w-0">
                       <Link
-                        href={`/work/${seq.id}`}
+                        href={workHref(seq.id)}
                         className="text-xs font-semibold text-white hover:text-accent-light transition-colors truncate block"
                       >
                         {seq.title}
@@ -1349,7 +1350,7 @@ export default function LibraryPage() {
               >
                 <div className="flex items-start gap-2.5">
                   <Link
-                    href={`/work/${work.work_id}`}
+                    href={workHref(work.work_id)}
                     className="relative w-12 h-16 rounded-lg overflow-hidden bg-gray-800 shrink-0"
                   >
                     {coverSrc ? (
@@ -1370,7 +1371,7 @@ export default function LibraryPage() {
 
                   <div className="flex-1 min-w-0 flex flex-col gap-1">
                     <Link
-                      href={`/work/${work.work_id}`}
+                      href={workHref(work.work_id)}
                       className="font-semibold text-xs text-white hover:text-accent-light transition-colors line-clamp-2 leading-snug"
                     >
                       {title}
@@ -1511,7 +1512,7 @@ export default function LibraryPage() {
               >
                 {/* Left: Cover */}
                 <Link
-                  href={`/work/${work.work_id}`}
+                  href={workHref(work.work_id)}
                   className="relative w-14 h-20 rounded-lg overflow-hidden bg-gray-800 shrink-0"
                 >
                   {coverSrc ? (
@@ -1528,7 +1529,7 @@ export default function LibraryPage() {
                 {/* Middle: Title, Progress Bar, Next Release */}
                 <div className="flex-1 min-w-0 flex flex-col gap-1.5">
                   <Link
-                    href={`/work/${work.work_id}`}
+                    href={workHref(work.work_id)}
                     className="font-semibold text-sm sm:text-base text-white hover:text-accent-light transition-colors line-clamp-1"
                   >
                     {title}
@@ -1790,7 +1791,7 @@ export default function LibraryPage() {
                 {/* Footer */}
                 <div className="flex items-center justify-between gap-2 px-4 py-3 border-t border-gray-800/80 bg-surface-inset">
                   <Link
-                    href={`/work/${editingWork.work_id}`}
+                    href={workHref(editingWork.work_id)}
                     className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent-text hover:text-accent-light transition-colors"
                   >
                     <ExternalLink size={14} />
@@ -1866,7 +1867,7 @@ export default function LibraryPage() {
 
                 <div className="p-4 flex gap-3.5 items-start">
                   <Link
-                    href={`/work/${randomPickWork.work_id}`}
+                    href={workHref(randomPickWork.work_id)}
                     className="w-20 h-28 rounded-xl overflow-hidden bg-gray-800 shrink-0 block"
                   >
                     {cover && (
@@ -1879,7 +1880,7 @@ export default function LibraryPage() {
                   </Link>
                   <div className="flex-1 min-w-0 flex flex-col gap-1.5">
                     <Link
-                      href={`/work/${randomPickWork.work_id}`}
+                      href={workHref(randomPickWork.work_id)}
                       className="text-sm font-bold text-white hover:text-accent-light transition-colors line-clamp-2 leading-snug"
                     >
                       {title}
@@ -1934,7 +1935,7 @@ export default function LibraryPage() {
                   )}
                   <div className="flex items-center gap-2">
                     <Link
-                      href={`/work/${randomPickWork.work_id}`}
+                      href={workHref(randomPickWork.work_id)}
                       className="px-3 py-2 rounded-xl text-xs font-semibold text-gray-300 hover:text-white bg-white/5 hover:bg-white/10 transition-colors"
                     >
                       Details

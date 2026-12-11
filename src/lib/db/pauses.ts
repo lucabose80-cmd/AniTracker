@@ -1,5 +1,6 @@
 import { db } from '@/lib/firebase';
 import { doc, setDoc, getDocs, collection, deleteDoc } from 'firebase/firestore';
+import { assertNativeOnlineWrite, withNativeOfflineRead } from '@/lib/nativeOffline';
 
 export interface WorkPauseRecord {
   work_id: string;
@@ -27,6 +28,7 @@ export async function pauseWorkUntil(
   userId: string,
   pausedUntilIso: string
 ): Promise<void> {
+  assertNativeOnlineWrite('Pausieren');
   if (!db || !workId) return;
   const ref = doc(db, 'work_pauses', workId);
   await setDoc(ref, {
@@ -54,6 +56,7 @@ export async function pauseWorkIndefinitely(workId: string, userId: string): Pro
 }
 
 export async function unpauseWork(workId: string): Promise<void> {
+  assertNativeOnlineWrite('Pause aufheben');
   if (!db || !workId) return;
   const ref = doc(db, 'work_pauses', workId);
   await deleteDoc(ref);
@@ -61,21 +64,37 @@ export async function unpauseWork(workId: string): Promise<void> {
 
 export async function getPausedWorksMap(): Promise<Record<string, WorkPauseRecord>> {
   if (!db) return {};
+  const firestore = db;
+
+  const rawMap = await withNativeOfflineRead(
+    'fs:work_pauses',
+    async () => {
+      const snap = await getDocs(collection(firestore, 'work_pauses'));
+      const allMap: Record<string, WorkPauseRecord> = {};
+      snap.forEach((d) => {
+        const data = d.data() as WorkPauseRecord;
+        if (data.paused && data.paused_until) {
+          const id = data.work_id || d.id;
+          allMap[id] = {
+            work_id: id,
+            paused: true,
+            paused_until: data.paused_until,
+            paused_by: data.paused_by || '',
+          };
+        }
+      });
+      return allMap;
+    },
+    {} as Record<string, WorkPauseRecord>
+  );
+
   const now = new Date().toISOString();
-  const snap = await getDocs(collection(db, 'work_pauses'));
   const pausedMap: Record<string, WorkPauseRecord> = {};
-  snap.forEach((d) => {
-    const data = d.data() as WorkPauseRecord;
-    if (data.paused && data.paused_until > now) {
-      const id = data.work_id || d.id;
-      pausedMap[id] = {
-        work_id: id,
-        paused: true,
-        paused_until: data.paused_until,
-        paused_by: data.paused_by || '',
-      };
+  for (const [id, rec] of Object.entries(rawMap)) {
+    if (rec.paused && rec.paused_until > now) {
+      pausedMap[id] = rec;
     }
-  });
+  }
   return pausedMap;
 }
 

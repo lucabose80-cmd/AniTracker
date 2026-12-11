@@ -1,0 +1,23 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">AniPulse</string>
+    <string name="title_activity_main">AniPulse</string>
+    <string name="package_name">de.lucabose.anipulse</string>
+    <string name="custom_url_scheme">de.lucabose.anipulse</string>
+
+    <string name="widget_releases_label">AniPulse Releases &amp; Folgen</string>
+    <string name="widget_releases_description">Anstehende Releases mit Countdown und offene Folgen mit +1-Abhaken.</string>
+    <string name="widget_releases_empty">Keine anstehenden Releases in den nächsten 14 Tagen.</string>
+    <string name="widget_releases_empty_anime">Keine Anime-Releases in den nächsten 14 Tagen.</string>
+    <string name="widget_releases_empty_manga">Keine Manga-Releases in den nächsten 14 Tagen.</string>
+    <string name="widget_open_empty">Keine offenen oder aktiven Werke!</string>
+    <string name="widget_open_empty_filtered">Keine offenen Werke für diesen Filter.</string>
+
+    <string name="widget_reviews_label">AniPulse Reviews</string>
+    <string name="widget_reviews_description">Community-Reviews nach Neuheit, Bewertung, Werk oder eigenen Beiträgen sortieren.</string>
+    <string name="widget_reviews_empty">Noch keine Reviews geladen — App kurz öffnen.</string>
+    <string name="widget_reviews_empty_filtered">Keine passenden Reviews für diesen Filter.</string>
+    <string name="widget_reviews_empty_mine">Noch keine eigenen Reviews für diesen Filter.</string>
+
+    <string name="widget_login_prompt">Bitte zuerst in AniPulse anmelden.</string>
+</resources>

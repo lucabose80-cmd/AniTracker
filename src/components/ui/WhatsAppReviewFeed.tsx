@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { isNativeApp, profileHref, workHref } from "@/lib/platform";
+import { isOfflinePendingId } from "@/lib/nativeOffline";
 import { formatDistanceToNow, format } from "date-fns";
 import { de } from "date-fns/locale";
 import {
@@ -959,8 +961,16 @@ export default function WhatsAppReviewFeed({
   const handleSendReviewList = async () => {
     if (!currentUserUid || draftItems.length === 0 || isSending) return;
     if (!isOnline) {
-      toast.error("Keine Internetverbindung. Senden nicht möglich.");
-      return;
+      if (!isNativeApp()) {
+        toast.error("Keine Internetverbindung. Senden nicht möglich.");
+        return;
+      }
+      if (editingActivityId) {
+        toast.info(
+          "Offline-Modus: Bestehende Reviews können erst wieder mit Internet bearbeitet werden."
+        );
+        return;
+      }
     }
 
     setIsSending(true);
@@ -1079,7 +1089,13 @@ export default function WhatsAppReviewFeed({
         setTitle("");
         setDraftItems([]);
         setNowMs(Date.now());
-        toast.success("Review gepostet.");
+        if (isOfflinePendingId(created?.activity_id)) {
+          toast.info(
+            "Offline gespeichert – wird gesendet, sobald wieder Internet da ist."
+          );
+        } else {
+          toast.success("Review gepostet.");
+        }
       }
     } catch (err) {
       console.error("Failed to send/update review list:", err);
@@ -1539,6 +1555,7 @@ export default function WhatsAppReviewFeed({
             const isOwn = Boolean(
               currentUserUid && activity.user_id === currentUserUid
             );
+            const isPendingOffline = isOfflinePendingId(activity.activity_id);
             const isHighlighted = highlightedId === activity.activity_id;
             const author = userProfiles[activity.user_id];
             const authorName = author?.username || "Unbekannt";
@@ -1576,10 +1593,10 @@ export default function WhatsAppReviewFeed({
                 >
                   {/* Bubble Header */}
                   <div className="flex items-center justify-between gap-2 mb-2">
-                    <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0 flex-wrap">
                       <Link
                         href={
-                          isOwn ? "/profile" : `/profile/${activity.user_id}`
+                          isOwn ? "/profile" : profileHref(activity.user_id)
                         }
                         className="flex items-center gap-2 min-w-0 group/author hover:opacity-90 transition-opacity"
                         title={`Profil von ${authorName} ansehen`}
@@ -1602,19 +1619,26 @@ export default function WhatsAppReviewFeed({
                       <span className="text-[11px] text-gray-400 shrink-0">
                         {formatMessageTime(activity.timestamp, nowMs)}
                       </span>
+                      {isPendingOffline && (
+                        <span className="rounded-full bg-amber-500/15 border border-amber-500/35 px-2 py-0.5 text-[10px] font-bold text-amber-300 shrink-0">
+                          Offline · wartet auf Sync
+                        </span>
+                      )}
                     </div>
 
                     {isOwn && activity.action_type === "REVIEW_LIST" && (
                       <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => handleStartEditActivity(activity)}
-                          aria-label="Nachricht bearbeiten"
-                          title="Review bearbeiten"
-                          className="text-gray-400 hover:text-accent-light p-1 rounded-lg transition-colors"
-                        >
-                          <Edit2 className="w-3.5 h-3.5" />
-                        </button>
+                        {!isPendingOffline && (
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditActivity(activity)}
+                            aria-label="Nachricht bearbeiten"
+                            title="Review bearbeiten"
+                            className="text-gray-400 hover:text-accent-light p-1 rounded-lg transition-colors"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() =>
@@ -1654,7 +1678,7 @@ export default function WhatsAppReviewFeed({
                             >
                               <div className="flex items-start gap-2.5">
                                 <Link
-                                  href={`/work/${item.work_id}`}
+                                  href={workHref(item.work_id)}
                                   className="shrink-0 block mt-0.5"
                                 >
                                   {item.work_cover ? (
@@ -1672,7 +1696,7 @@ export default function WhatsAppReviewFeed({
                                   <div className="flex items-center justify-between gap-2">
                                     <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                                       <Link
-                                        href={`/work/${item.work_id}`}
+                                        href={workHref(item.work_id)}
                                         className="text-[11px] font-medium text-gray-400 hover:text-accent-light transition-colors truncate max-w-[180px]"
                                       >
                                         {item.work_title}
@@ -1781,7 +1805,7 @@ export default function WhatsAppReviewFeed({
                                                   href={
                                                     isMe
                                                       ? "/profile"
-                                                      : `/profile/${comp.user_id}`
+                                                      : profileHref(comp.user_id)
                                                   }
                                                   className="font-bold text-accent-light hover:underline"
                                                 >
@@ -1861,7 +1885,7 @@ export default function WhatsAppReviewFeed({
                             wDetails?.coverImage?.extraLarge;
                           return wDetails ? (
                             <Link
-                              href={`/work/${activity.work_id}`}
+                              href={workHref(activity.work_id)}
                               className="flex items-center gap-2.5 bg-black/20 border border-white/5 hover:border-accent-border rounded-xl p-2 transition-colors"
                             >
                               {wCover ? (
@@ -1884,7 +1908,7 @@ export default function WhatsAppReviewFeed({
                             </Link>
                           ) : (
                             <Link
-                              href={`/work/${activity.work_id}`}
+                              href={workHref(activity.work_id)}
                               className="inline-block mt-0.5 text-accent-text hover:underline font-semibold"
                             >
                               Werk ansehen →
@@ -1894,6 +1918,8 @@ export default function WhatsAppReviewFeed({
                     </div>
                   )}
 
+                  {!isPendingOffline && (
+                    <>
                   {/* WHATSAPP EMOJI-REACTION & OPINION COMMENT BAR */}
                   <div className="flex flex-wrap items-center justify-between gap-2 mt-2.5 pt-2 border-t border-white/10">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -2015,7 +2041,7 @@ export default function WhatsAppReviewFeed({
                                   href={
                                     isOwnComment
                                       ? "/profile"
-                                      : `/profile/${c.user_id}`
+                                      : profileHref(c.user_id)
                                   }
                                   className="shrink-0 mt-0.5 hover:opacity-90 transition-opacity"
                                   title={`Profil von ${cName} ansehen`}
@@ -2039,7 +2065,7 @@ export default function WhatsAppReviewFeed({
                                         href={
                                           isOwnComment
                                             ? "/profile"
-                                            : `/profile/${c.user_id}`
+                                            : profileHref(c.user_id)
                                         }
                                         className="text-[11px] font-bold text-accent-light hover:underline"
                                       >
@@ -2121,6 +2147,8 @@ export default function WhatsAppReviewFeed({
                         </div>
                       )}
                     </div>
+                  )}
+                    </>
                   )}
                 </div>
               </div>

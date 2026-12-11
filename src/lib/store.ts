@@ -43,6 +43,11 @@ interface AppState {
 
   unreadNotifications: number;
   setUnreadNotifications: (count: number) => void;
+
+  pendingOfflineCount: number;
+  setPendingOfflineCount: (count: number) => void;
+  isSyncingOffline: boolean;
+  setIsSyncingOffline: (syncing: boolean) => void;
 }
 
 const idbStorage = {
@@ -110,6 +115,13 @@ export const useAppStore = create<AppState>()(
       unreadNotifications: 0,
       setUnreadNotifications: (count) =>
         setState({ unreadNotifications: count }),
+
+      pendingOfflineCount: 0,
+      setPendingOfflineCount: (count) =>
+        setState({ pendingOfflineCount: count }),
+      isSyncingOffline: false,
+      setIsSyncingOffline: (syncing) =>
+        setState({ isSyncingOffline: syncing }),
     }),
     {
       name: "anitracker-store",
