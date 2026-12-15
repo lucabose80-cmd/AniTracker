@@ -14,6 +14,8 @@ on:
       - "src/lib/nativeWidgets.ts"
       - "src/lib/nativeBridge.ts"
       - "src/lib/platform.ts"
+      - "src/lib/apkUpdateCheck.ts"
+      - "src/components/NativeAppManager.tsx"
   pull_request:
     branches:
       - main
@@ -27,6 +29,8 @@ on:
       - "src/lib/nativeWidgets.ts"
       - "src/lib/nativeBridge.ts"
       - "src/lib/platform.ts"
+      - "src/lib/apkUpdateCheck.ts"
+      - "src/components/NativeAppManager.tsx"
   workflow_dispatch:
 
 permissions:

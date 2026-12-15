@@ -15,6 +15,7 @@ import {
   RefreshCw,
   LayoutGrid,
   Plus,
+  ExternalLink,
 } from "lucide-react";
 import { auth } from "@/lib/firebase";
 import { signOut, onAuthStateChanged, User } from "firebase/auth";
@@ -64,6 +65,14 @@ import {
   type AniPulseWidgetKind,
   type AniPulseWidgetStatus,
 } from "@/lib/nativeWidgets";
+import {
+  checkForApkUpdate,
+  buildAppHubUpdateUrl,
+  formatApkVersionTag,
+  getInstalledAndroidAppInfo,
+  openApkUpdateInBrowser,
+  type ApkUpdateInfo,
+} from "@/lib/apkUpdateCheck";
 import { AccountPasswordPanel } from "@/components/ui/AccountPasswordPanel";
 
 interface FavoriteWorkDetails extends AniListMedia {
@@ -133,6 +142,13 @@ export default function ProfilePage() {
     bundleVersion: string;
     nativeVersion: string;
   } | null>(null);
+  const [installedApkInfo, setInstalledApkInfo] = useState<{
+    version: string;
+    buildCode: number;
+  } | null>(null);
+  const [apkUpdateInfo, setApkUpdateInfo] = useState<ApkUpdateInfo | null>(
+    null
+  );
   const [otaChecking, setOtaChecking] = useState(false);
   const [otaStatusText, setOtaStatusText] = useState<string | null>(null);
   const [otaStatusError, setOtaStatusError] = useState(false);
@@ -169,6 +185,7 @@ export default function ProfilePage() {
   useEffect(() => {
     if (!nativeApp) return;
     getInstalledOtaInfo().then(setOtaInfo).catch(() => {});
+    getInstalledAndroidAppInfo().then(setInstalledApkInfo).catch(() => {});
     getNativeReleaseNotificationStatus()
       .then(setLocalNotifStatus)
       .catch(() => {});
@@ -336,18 +353,74 @@ export default function ProfilePage() {
     setOtaStatusText(null);
     setOtaStatusError(false);
     try {
-      const res = await checkOtaUpdate({ silent: false });
-      setOtaStatusText(res.message);
-      if (res.status === "error") {
-        setOtaStatusError(true);
-        toast.error(res.message);
-      } else if (res.status === "updated") {
-        toast.success(res.message);
+      const [apkResult, otaResult] = await Promise.allSettled([
+        checkForApkUpdate({ force: true, respectDismissed: false }),
+        checkOtaUpdate({ silent: false }),
+      ]);
+
+      const apkUpdate =
+        apkResult.status === "fulfilled" ? apkResult.value : null;
+
+      if (apkUpdate) {
+        setApkUpdateInfo(apkUpdate);
+        const currentLabel = formatApkVersionTag(apkUpdate.currentVersion);
+        const latestLabel = formatApkVersionTag(apkUpdate.latestVersion);
+        const versionRange =
+          currentLabel && latestLabel
+            ? `${currentLabel} → ${latestLabel}`
+            : latestLabel || currentLabel;
+        const msg = `Neues APK-Update verfügbar (${versionRange}${
+          apkUpdate.sizeLabel ? `, ${apkUpdate.sizeLabel}` : ""
+        }).`;
+        setOtaStatusText(msg);
+        setOtaStatusError(false);
+        toast.success(msg);
       } else {
-        toast.info(res.message);
+        setApkUpdateInfo(null);
+        if (otaResult.status === "fulfilled") {
+          const res = otaResult.value;
+          if (
+            res.status === "error" &&
+            res.message.includes("Noch kein OTA-Update")
+          ) {
+            const currentVer = formatApkVersionTag(
+              installedApkInfo?.version ||
+                otaInfo?.nativeVersion ||
+                otaInfo?.appVersion ||
+                "2.0.1"
+            );
+            const msg = `APK ist aktuell (${currentVer}). OTA-Updates werden nach Merge auf main aktiv.`;
+            setOtaStatusText(msg);
+            setOtaStatusError(false);
+            toast.info(msg);
+          } else {
+            setOtaStatusText(res.message);
+            if (res.status === "error") {
+              setOtaStatusError(true);
+              toast.error(res.message);
+            } else if (res.status === "updated") {
+              toast.success(res.message);
+            } else {
+              toast.info(res.message);
+            }
+          }
+        } else {
+          const msg =
+            otaResult.reason instanceof Error
+              ? otaResult.reason.message
+              : "Update-Prüfung fehlgeschlagen.";
+          setOtaStatusText(msg);
+          setOtaStatusError(true);
+          toast.error(msg);
+        }
       }
-      const latestInfo = await getInstalledOtaInfo().catch(() => null);
+
+      const [latestInfo, latestApk] = await Promise.all([
+        getInstalledOtaInfo().catch(() => null),
+        getInstalledAndroidAppInfo().catch(() => null),
+      ]);
       if (latestInfo) setOtaInfo(latestInfo);
+      if (latestApk) setInstalledApkInfo(latestApk);
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : "Update-Prüfung fehlgeschlagen.";
@@ -1192,8 +1265,17 @@ export default function ProfilePage() {
                   Android-App &amp; Updates
                 </h3>
                 <p className="text-[11px] text-gray-400 truncate mt-0.5">
-                  Version {otaInfo?.appVersion || "2.0.1"} · Bundle:{" "}
-                  {otaInfo?.bundleVersion || "builtin"}
+                  APK{" "}
+                  {formatApkVersionTag(
+                    installedApkInfo?.version ||
+                      otaInfo?.nativeVersion ||
+                      otaInfo?.appVersion ||
+                      "2.0.1"
+                  )}
+                  {installedApkInfo?.buildCode
+                    ? ` (Build ${installedApkInfo.buildCode})`
+                    : ""}{" "}
+                  · Bundle: {otaInfo?.bundleVersion || "builtin"}
                 </p>
               </div>
             </div>
@@ -1221,19 +1303,62 @@ export default function ProfilePage() {
               {otaStatusText}
             </p>
           )}
+          {apkUpdateInfo && (
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-accent-border bg-accent-soft/60 px-3 py-2.5">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-white">
+                  Neue APK bereit:{" "}
+                  <span className="text-accent-light">
+                    {formatApkVersionTag(apkUpdateInfo.currentVersion)} →{" "}
+                    {formatApkVersionTag(apkUpdateInfo.latestVersion)}
+                  </span>
+                </p>
+                {apkUpdateInfo.sizeLabel && (
+                  <p className="text-[11px] text-gray-300 mt-0.5">
+                    Größe: {apkUpdateInfo.sizeLabel} · direkt drüberinstallierbar
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => openApkUpdateInBrowser(apkUpdateInfo.updateUrl)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-accent hover:bg-accent-hover px-3 py-1.5 text-xs font-bold text-white transition shrink-0"
+              >
+                <ExternalLink size={13} />
+                Im Browser laden (App-Hub)
+              </button>
+            </div>
+          )}
           <div className="mt-3 pt-3 border-t border-gray-800/80 flex flex-col gap-2">
-            <button
-              type="button"
-              onClick={handleRunDiagnostics}
-              disabled={diagChecking}
-              className="self-start inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-surface-inset hover:bg-gray-800 px-3 py-1.5 text-[11px] font-semibold text-gray-200 transition disabled:opacity-50"
-            >
-              <RefreshCw
-                size={12}
-                className={diagChecking ? "animate-spin" : ""}
-              />
-              {diagChecking ? "Prüft Verbindung..." : "Verbindung prüfen"}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleRunDiagnostics}
+                disabled={diagChecking}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-surface-inset hover:bg-gray-800 px-3 py-1.5 text-[11px] font-semibold text-gray-200 transition disabled:opacity-50"
+              >
+                <RefreshCw
+                  size={12}
+                  className={diagChecking ? "animate-spin" : ""}
+                />
+                {diagChecking ? "Prüft Verbindung..." : "Verbindung prüfen"}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  openApkUpdateInBrowser(
+                    buildAppHubUpdateUrl(
+                      installedApkInfo?.version,
+                      installedApkInfo?.buildCode
+                    )
+                  )
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-surface-inset hover:bg-gray-800 px-3 py-1.5 text-[11px] font-semibold text-gray-200 transition"
+              >
+                <ExternalLink size={12} />
+                App-Hub öffnen
+              </button>
+            </div>
             {diagText && (
               <pre className="text-[11px] leading-relaxed whitespace-pre-wrap break-words rounded-xl border border-gray-800 bg-surface-inset px-3 py-2 text-gray-300 font-mono">
                 {diagText}
