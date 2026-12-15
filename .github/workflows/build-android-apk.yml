@@ -8,6 +8,11 @@ on:
       - "android/**"
       - "capacitor.config.json"
       - ".github/workflows/build-android-apk.yml"
+      - "src/lib/nativeOffline.ts"
+      - "src/lib/nativeOfflineSync.ts"
+      - "src/lib/nativeReleaseNotifications.ts"
+      - "src/lib/nativeWidgets.ts"
+      - "src/lib/nativeBridge.ts"
   pull_request:
     branches:
       - main
@@ -108,19 +113,18 @@ jobs:
           path: AniPulse.apk
           retention-days: 30
 
-      - name: Publish or update GitHub Release android-latest
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          RELEASE_TITLE="AniPulse Android APK (v2.0.${{ github.run_number }})"
-          RELEASE_NOTES="Automatischer, fest signierter Release-Build (versionCode ${{ github.run_number }}, Commit ${{ github.sha }}). Einfach über eine bestehende Installation drüberinstallieren."
-          if gh release view android-latest >/dev/null 2>&1; then
-            gh release upload android-latest AniPulse.apk --clobber
-            gh release edit android-latest --title "$RELEASE_TITLE" --notes "$RELEASE_NOTES" --target "${{ github.sha }}"
-          else
-            gh release create android-latest AniPulse.apk \
-              --title "$RELEASE_TITLE" \
-              --notes "$RELEASE_NOTES" \
-              --target "${{ github.sha }}"
-          fi
+      - name: Publish GitHub Release (android-latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-latest
+          target_commitish: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          name: AniPulse Android APK (v2.0.${{ github.run_number }})
+          body: >-
+            Automatischer, fest signierter Release-Build
+            (versionCode ${{ github.run_number }}, Branch ${{ github.head_ref || github.ref_name }},
+            Commit ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}).
+            Einfach direkt über eine bestehende AniPulse-Installation drüberinstallieren.
+          files: AniPulse.apk
+          fail_on_unmatched_files: true
+          prerelease: false
+          make_latest: true
