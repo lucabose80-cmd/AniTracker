@@ -21,7 +21,7 @@ import {
   ReviewListItem,
 } from "@/types/database";
 import { getUserProfile } from "@/lib/db/users";
-import { apiUrl } from "@/lib/platform";
+import { apiFetch } from "@/lib/platform";
 import {
   assertNativeOnlineWrite,
   enqueueOfflineReviewList,
@@ -309,7 +309,7 @@ async function notifyOtherUsersAboutReview(params: {
     console.warn("Could not create in-app notifications for review:", e);
   }
 
-  fetch(apiUrl("/api/notify"), {
+  apiFetch("/api/notify", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({

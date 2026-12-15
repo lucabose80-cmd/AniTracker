@@ -15,6 +15,7 @@ import {
 import { auth, db } from "@/lib/firebase";
 import {
   PRODUCTION_BASE_URL,
+  apiFetch,
   isNativeApp,
   normalizeNativeRoute,
 } from "@/lib/platform";
@@ -150,7 +151,7 @@ export async function checkOtaUpdate(options?: {
         localStorage.setItem(OTA_APPLIED_VERSION_KEY, storedPendingVersion);
       }
 
-      const res = await fetch(`${OTA_MANIFEST_URL}?t=${Date.now()}`, {
+      const res = await apiFetch(`${OTA_MANIFEST_URL}?t=${Date.now()}`, {
         cache: "no-store",
       });
       if (!res.ok) {

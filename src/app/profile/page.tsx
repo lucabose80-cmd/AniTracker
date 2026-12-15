@@ -34,7 +34,7 @@ import { ProfileStats } from "@/components/ui/ProfileStats";
 import { UserProfile, UserWork } from "@/types/database";
 import { AniListMedia, getAniListTitle } from "@/types/anilist";
 import { toast } from "@/lib/ui-feedback";
-import { useIsNativeApp, workHref, apiUrl } from "@/lib/platform";
+import { useIsNativeApp, workHref, apiFetch } from "@/lib/platform";
 import { format } from "date-fns";
 import { de } from "date-fns/locale";
 import {
@@ -936,9 +936,11 @@ export default function ProfilePage() {
                         await new Promise((r) => setTimeout(r, 3000));
 
                         let totalSent = 0;
+                        let lastErrorDetail = "";
+                        let hasHttpError = false;
                         for (let i = 0; i < testScenarios.length; i++) {
                           const item = testScenarios[i];
-                          const res = await fetch(apiUrl("/api/notify"), {
+                          const res = await apiFetch("/api/notify", {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
@@ -952,9 +954,21 @@ export default function ProfilePage() {
                               forceNotification: true,
                             }),
                           });
-                          const data = await res.json();
-                          if (data.success && data.successCount > 0) {
+                          const data = await res.json().catch(() => ({}));
+                          if (res.ok && data.success && data.successCount > 0) {
                             totalSent++;
+                          } else {
+                            if (!res.ok) {
+                              hasHttpError = true;
+                            }
+                            const detail =
+                              (typeof data?.error === "string" && data.error) ||
+                              (typeof data?.message === "string" &&
+                                data.message) ||
+                              (!res.ok ? `HTTP ${res.status}` : "");
+                            if (detail) {
+                              lastErrorDetail = detail;
+                            }
                           }
                           if (i < testScenarios.length - 1) {
                             await new Promise((r) => setTimeout(r, 350));
@@ -965,6 +979,10 @@ export default function ProfilePage() {
                           toast.success(
                             `${totalSent}/${testScenarios.length} Test-Push-Benachrichtigungen gesendet!`
                           );
+                        } else if (hasHttpError && lastErrorDetail) {
+                          toast.error(
+                            `Fehler beim Senden der Test-Benachrichtigungen (${lastErrorDetail}).`
+                          );
                         } else {
                           toast.error(
                             "Push-Token abgelaufen. Klicke einmal auf „Reparieren“."
@@ -972,8 +990,12 @@ export default function ProfilePage() {
                         }
                       } catch (err) {
                         console.error(err);
+                        const detail =
+                          err instanceof Error && err.message
+                            ? ` (${err.message})`
+                            : "";
                         toast.error(
-                          "Fehler beim Senden der Test-Benachrichtigungen."
+                          `Fehler beim Senden der Test-Benachrichtigungen${detail}.`
                         );
                       } finally {
                         setIsSaving(false);
