@@ -69,7 +69,7 @@ export function recoverStuckTouchState(): void {
         document.documentElement.style.pointerEvents = "";
       }
       const hasOpenOverlay = Boolean(
-        document.querySelector('[role="dialog"], .fixed.inset-0')
+        document.querySelector('[role="dialog"], .fixed.inset-0, dialog[open]')
       );
       if (!hasOpenOverlay) {
         document
@@ -581,6 +581,12 @@ export function initNativeLifecycle(): () => void {
   let disposed = false;
 
   App.addListener("backButton", ({ canGoBack }) => {
+    if (
+      typeof document !== "undefined" &&
+      document.querySelector('dialog[open][data-blocking-modal="true"]')
+    ) {
+      return;
+    }
     if (canGoBack && window.location.pathname !== "/") {
       window.history.back();
     } else {
