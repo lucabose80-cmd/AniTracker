@@ -181,6 +181,7 @@ const baseUrl = (
 
 const manifest = {
   version,
+  appVersion,
   ...(shortSha ? { commitSha: shortSha } : {}),
   url: `${baseUrl}/ota-bundle.zip`,
   checksum,

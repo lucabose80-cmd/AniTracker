@@ -33,6 +33,8 @@ export const OTA_READY_EVENT = "anipulse:ota-ready";
 export interface OtaReadyDetail {
   version: string;
   bundleId: string;
+  appVersion?: string;
+  size?: number;
 }
 
 export interface OtaCheckResult {
@@ -44,6 +46,7 @@ export interface OtaCheckResult {
 
 interface OtaManifest {
   version?: string;
+  appVersion?: string;
   url?: string;
   checksum?: string;
   size?: number;
@@ -170,6 +173,17 @@ export async function checkOtaUpdate(options?: {
         throw new Error("Ungültiges OTA-Manifest vom Server.");
       }
 
+      const manifestAppVersion =
+        typeof manifest.appVersion === "string" && manifest.appVersion.trim()
+          ? manifest.appVersion.trim()
+          : undefined;
+      const manifestSize =
+        typeof manifest.size === "number" &&
+        Number.isFinite(manifest.size) &&
+        manifest.size > 0
+          ? manifest.size
+          : undefined;
+
       // Already running this exact OTA bundle
       if (activeBundleVersion === manifest.version) {
         return {
@@ -204,6 +218,8 @@ export async function checkOtaUpdate(options?: {
           const readyDetail: OtaReadyDetail = {
             version: manifest.version,
             bundleId: pendingBundleId,
+            appVersion: manifestAppVersion,
+            size: manifestSize,
           };
           options?.onUpdateReady?.(readyDetail);
           dispatchOtaReady(readyDetail);
@@ -235,6 +251,8 @@ export async function checkOtaUpdate(options?: {
       const detail: OtaReadyDetail = {
         version: manifest.version,
         bundleId: downloaded.id,
+        appVersion: manifestAppVersion,
+        size: manifestSize,
       };
       options?.onUpdateReady?.(detail);
       dispatchOtaReady(detail);
