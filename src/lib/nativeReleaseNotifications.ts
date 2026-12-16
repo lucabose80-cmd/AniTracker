@@ -3,7 +3,12 @@ import {
   type LocalNotificationSchema,
   type PendingLocalNotificationSchema,
 } from "@capacitor/local-notifications";
-import type { PermissionState, PluginListenerHandle } from "@capacitor/core";
+import {
+  registerPlugin,
+  type PermissionState,
+  type PluginListenerHandle,
+} from "@capacitor/core";
+import { auth } from "@/lib/firebase";
 import { isNativeApp, normalizeNativeRoute } from "@/lib/platform";
 import {
   getNativeCachedMediaMany,
@@ -16,7 +21,7 @@ import {
 import type { WorkPauseRecord } from "@/lib/db/pauses";
 import { useAppStore } from "@/lib/store";
 import { toast } from "@/lib/ui-feedback";
-import type { AniListMedia } from "@/types/anilist";
+import { getAniListTitle, type AniListMedia } from "@/types/anilist";
 import type { UserProfile, UserWork } from "@/types/database";
 
 const LOCAL_RELEASE_NOTIFS_KEY = "anipulse_local_release_notifs_enabled_v1";
@@ -24,6 +29,70 @@ const CHANNEL_ID = "anipulse_default";
 const TEST_NOTIF_ID = 99_001;
 const RELEASE_NOTIF_ID_MIN = 100_000;
 const RELEASE_NOTIF_ID_MAX = 999_999_999;
+
+interface NativeOfflineReleaseItemInput {
+  id: number;
+  title: string;
+  body: string;
+  atMs: number;
+  link: string;
+  workId: string;
+  episodeNumber: number;
+  coverUrl: string;
+  kind: "offline_release";
+}
+
+interface NativeScheduledReleaseItem {
+  id: number;
+  title?: string;
+  body?: string;
+  atMs?: number;
+  link?: string;
+  workId?: string;
+  episodeNumber?: number;
+}
+
+interface AniPulseOfflineNotifPluginInterface {
+  scheduleReleaseNotifications(options: {
+    items: NativeOfflineReleaseItemInput[];
+  }): Promise<{ scheduled: number; exact: boolean }>;
+  scheduleTestNotification(options: {
+    id: number;
+    title: string;
+    body: string;
+    atMs: number;
+    link: string;
+    workId: string;
+    coverUrl: string;
+  }): Promise<{ scheduledAtMs: number; exact: boolean; hasCachedCover?: boolean }>;
+  cancelReleaseNotifications(): Promise<{ cancelled: number }>;
+  getScheduledReleaseNotifications(): Promise<{
+    items?: NativeScheduledReleaseItem[];
+  }>;
+  addListener(
+    eventName: "offlineNotificationFired",
+    listenerFunc: (event: {
+      id?: number;
+      title?: string;
+      body?: string;
+      kind?: string;
+      workId?: string;
+    }) => void
+  ): Promise<PluginListenerHandle>;
+}
+
+let cachedOfflineNotifPlugin: AniPulseOfflineNotifPluginInterface | null = null;
+
+function getOfflineNotifPlugin(): AniPulseOfflineNotifPluginInterface | null {
+  if (!isNativeApp()) return null;
+  if (!cachedOfflineNotifPlugin) {
+    cachedOfflineNotifPlugin =
+      registerPlugin<AniPulseOfflineNotifPluginInterface>(
+        "AniPulseOfflineNotif"
+      );
+  }
+  return cachedOfflineNotifPlugin;
+}
 
 export interface SyncReleaseNotificationsInput {
   userId: string;
@@ -76,7 +145,8 @@ function buildNotificationId(
   usedIds: Set<number>
 ): number {
   const span = RELEASE_NOTIF_ID_MAX - RELEASE_NOTIF_ID_MIN + 1;
-  let id = RELEASE_NOTIF_ID_MIN + (hashString32(`${workId}:${episodeNumber}`) % span);
+  let id =
+    RELEASE_NOTIF_ID_MIN + (hashString32(`${workId}:${episodeNumber}`) % span);
   while (usedIds.has(id)) {
     id = id >= RELEASE_NOTIF_ID_MAX ? RELEASE_NOTIF_ID_MIN : id + 1;
   }
@@ -84,8 +154,28 @@ function buildNotificationId(
   return id;
 }
 
-function isReleaseNotificationItem(
-  item: Pick<LocalNotificationSchema | PendingLocalNotificationSchema, "id" | "extra">
+function pickCoverUrl(media?: AniListMedia): string {
+  const candidates = [
+    media?.coverImage?.large,
+    media?.coverImage?.medium,
+    media?.coverImage?.extraLarge,
+  ];
+  for (const raw of candidates) {
+    if (typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("https://")) return trimmed;
+    if (trimmed.startsWith("http://")) {
+      return trimmed.replace(/^http:\/\//, "https://");
+    }
+  }
+  return "";
+}
+
+function isLegacyReleaseNotificationItem(
+  item: Pick<
+    LocalNotificationSchema | PendingLocalNotificationSchema,
+    "id" | "extra"
+  >
 ): boolean {
   const extra = item?.extra as Record<string, unknown> | undefined;
   if (extra?.kind === "offline_release") return true;
@@ -96,8 +186,11 @@ function isReleaseNotificationItem(
   );
 }
 
-function extractScheduledTimestampMs(
-  item: Pick<LocalNotificationSchema | PendingLocalNotificationSchema, "schedule" | "extra">
+function extractLegacyScheduledTimestampMs(
+  item: Pick<
+    LocalNotificationSchema | PendingLocalNotificationSchema,
+    "schedule" | "extra"
+  >
 ): number | null {
   const extra = item?.extra as Record<string, unknown> | undefined;
   if (typeof extra?.airingAtSec === "number" && extra.airingAtSec > 0) {
@@ -131,29 +224,39 @@ async function ensureDefaultChannel(): Promise<void> {
   }
 }
 
-async function getScheduledReleaseItems(): Promise<
-  Array<LocalNotificationSchema | PendingLocalNotificationSchema>
-> {
-  if (!isNativeApp()) return [];
-  const nowMs = Date.now();
+async function cancelLegacyCapacitorReleaseNotifications(): Promise<void> {
+  if (!isNativeApp()) return;
   try {
-    const res = await LocalNotifications.getAll({ state: "SCHEDULED" });
-    return (res.notifications || []).filter((n) => {
-      if (!isReleaseNotificationItem(n)) return false;
-      const atMs = extractScheduledTimestampMs(n);
-      return atMs === null || atMs > nowMs - 5000;
-    });
-  } catch {
+    const nowMs = Date.now();
+    let legacyItems: Array<
+      LocalNotificationSchema | PendingLocalNotificationSchema
+    > = [];
     try {
-      const pending = await LocalNotifications.getPending();
-      return (pending.notifications || []).filter((n) => {
-        if (!isReleaseNotificationItem(n)) return false;
-        const atMs = extractScheduledTimestampMs(n);
-        return atMs !== null && atMs > nowMs;
+      const res = await LocalNotifications.getAll({ state: "SCHEDULED" });
+      legacyItems = (res.notifications || []).filter((n) => {
+        if (!isLegacyReleaseNotificationItem(n)) return false;
+        const atMs = extractLegacyScheduledTimestampMs(n);
+        return atMs === null || atMs > nowMs - 5000;
       });
     } catch {
-      return [];
+      const pending = await LocalNotifications.getPending();
+      legacyItems = (pending.notifications || []).filter((n) => {
+        if (!isLegacyReleaseNotificationItem(n)) return false;
+        const atMs = extractLegacyScheduledTimestampMs(n);
+        return atMs === null || atMs > nowMs;
+      });
     }
+
+    const descriptors = legacyItems
+      .map((n) => n.id)
+      .filter((id): id is number => typeof id === "number")
+      .map((id) => ({ id }));
+
+    if (descriptors.length > 0) {
+      await LocalNotifications.cancel({ notifications: descriptors });
+    }
+  } catch {
+    // Ignore cleanup errors for legacy local notifications
   }
 }
 
@@ -181,14 +284,11 @@ export function setLocalReleaseNotifsEnabled(enabled: boolean): void {
 export async function cancelAllNativeReleaseNotifications(): Promise<void> {
   if (!isNativeApp()) return;
   try {
-    const scheduled = await getScheduledReleaseItems();
-    const descriptors = scheduled
-      .map((n) => n.id)
-      .filter((id): id is number => typeof id === "number")
-      .map((id) => ({ id }));
-    if (descriptors.length > 0) {
-      await LocalNotifications.cancel({ notifications: descriptors });
-    }
+    const plugin = getOfflineNotifPlugin();
+    await Promise.allSettled([
+      plugin ? plugin.cancelReleaseNotifications() : Promise.resolve(),
+      cancelLegacyCapacitorReleaseNotifications(),
+    ]);
   } catch (err) {
     console.warn("Failed to cancel native release notifications:", err);
   }
@@ -219,27 +319,35 @@ export async function getNativeReleaseNotificationStatus(): Promise<NativeReleas
     exactAlarm = "denied";
   }
 
-  const scheduled = await getScheduledReleaseItems();
-  const previews: ScheduledReleasePreview[] = scheduled
-    .map((n) => {
-      const atMs = extractScheduledTimestampMs(n);
-      if (atMs === null || atMs <= Date.now()) return null;
-      const extra = n.extra as Record<string, unknown> | undefined;
-      return {
-        id: n.id,
-        title: n.title || "AniPulse Release",
-        body: n.body || "",
-        atMs,
-        workId:
-          typeof extra?.workId === "string" ? extra.workId : undefined,
-        episodeNumber:
-          typeof extra?.episodeNumber === "number"
-            ? extra.episodeNumber
-            : undefined,
-      } as ScheduledReleasePreview;
-    })
-    .filter((item): item is ScheduledReleasePreview => item !== null)
-    .sort((a, b) => a.atMs - b.atMs);
+  const nowMs = Date.now();
+  let previews: ScheduledReleasePreview[] = [];
+  try {
+    const plugin = getOfflineNotifPlugin();
+    if (plugin) {
+      const res = await plugin.getScheduledReleaseNotifications();
+      previews = (res.items || [])
+        .map((n) => {
+          const atMs = typeof n.atMs === "number" ? n.atMs : 0;
+          if (!n.id || atMs <= nowMs) return null;
+          return {
+            id: n.id,
+            title: n.title || "AniPulse Release",
+            body: n.body || "",
+            atMs,
+            workId:
+              typeof n.workId === "string" && n.workId ? n.workId : undefined,
+            episodeNumber:
+              typeof n.episodeNumber === "number" && n.episodeNumber > 0
+                ? n.episodeNumber
+                : undefined,
+          } as ScheduledReleasePreview;
+        })
+        .filter((item): item is ScheduledReleasePreview => item !== null)
+        .sort((a, b) => a.atMs - b.atMs);
+    }
+  } catch {
+    previews = [];
+  }
 
   return {
     enabled: isLocalReleaseNotifsEnabled(),
@@ -296,14 +404,7 @@ async function runSerializedSync(
   }
 
   await ensureDefaultChannel();
-
-  let isExactAllowed = false;
-  try {
-    const exact = await LocalNotifications.checkExactNotificationSetting();
-    isExactAllowed = exact.exact_alarm === "granted";
-  } catch {
-    isExactAllowed = false;
-  }
+  await cancelLegacyCapacitorReleaseNotifications();
 
   const occurrences = collectUpcomingReleaseOccurrences({
     userWorks: input.userWorks,
@@ -315,21 +416,25 @@ async function runSerializedSync(
     maxTotal: 48,
   });
 
-  await cancelAllNativeReleaseNotifications();
+  const plugin = getOfflineNotifPlugin();
+  if (!plugin) {
+    return { scheduled: 0, permission };
+  }
 
   if (occurrences.length === 0) {
+    await plugin.cancelReleaseNotifications();
     return { scheduled: 0, permission };
   }
 
   const usedIds = new Set<number>();
-  const notifications: LocalNotificationSchema[] = occurrences.map((occ) => {
+  const items: NativeOfflineReleaseItemInput[] = occurrences.map((occ) => {
     const isManga = occ.mediaType === "MANGA";
     const unitLabel = isManga ? "Kapitel" : "Episode";
     const title = isManga
       ? "Neues Kapitel verfügbar!"
       : occ.isStaggeredDubEnding
-      ? "Neue Dub-Folge verfügbar!"
-      : "Neue Folge verfügbar!";
+        ? "Neue Dub-Folge verfügbar!"
+        : "Neue Folge verfügbar!";
     const body = occ.isFlexible
       ? `${unitLabel} ${occ.episodeNumber} von ${occ.title} ist jetzt verfügbar (Ca.-Termin).`
       : `${unitLabel} ${occ.episodeNumber} von ${occ.title} ist jetzt verfügbar.`;
@@ -338,29 +443,17 @@ async function runSerializedSync(
       id: buildNotificationId(occ.workId, occ.episodeNumber, usedIds),
       title,
       body,
-      channelId: CHANNEL_ID,
-      smallIcon: "ic_stat_anipulse",
-      iconColor: "#10b981",
-      autoCancel: true,
-      foreground: true,
-      isExactNotification: isExactAllowed,
-      isExactMandatory: false,
-      schedule: {
-        at: new Date(occ.airingAtSec * 1000),
-        allowWhileIdle: true,
-      },
-      extra: {
-        kind: "offline_release",
-        link: `/work/${occ.workId}`,
-        workId: occ.workId,
-        episodeNumber: occ.episodeNumber,
-        airingAtSec: occ.airingAtSec,
-      },
+      atMs: occ.airingAtSec * 1000,
+      link: `/work/${occ.workId}`,
+      workId: occ.workId,
+      episodeNumber: occ.episodeNumber,
+      coverUrl: pickCoverUrl(input.aniListDetails[occ.workId]),
+      kind: "offline_release",
     };
   });
 
-  await LocalNotifications.schedule({ notifications });
-  return { scheduled: notifications.length, permission };
+  const res = await plugin.scheduleReleaseNotifications({ items });
+  return { scheduled: res?.scheduled ?? items.length, permission };
 }
 
 export function syncNativeReleaseNotifications(
@@ -446,7 +539,9 @@ export async function rescheduleNativeReleaseNotificationsFromCache(
   });
 }
 
-export function scheduleNativeReleaseNotificationsDebounced(userId: string): void {
+export function scheduleNativeReleaseNotificationsDebounced(
+  userId: string
+): void {
   if (!isNativeApp() || !userId || typeof window === "undefined") return;
   if (debouncedTimer) {
     clearTimeout(debouncedTimer);
@@ -459,8 +554,57 @@ export function scheduleNativeReleaseNotificationsDebounced(userId: string): voi
   }, 600);
 }
 
+async function resolveFallbackTestSample(): Promise<{
+  workId?: string;
+  title?: string;
+  coverUrl?: string;
+} | null> {
+  try {
+    const uid = auth?.currentUser?.uid;
+    if (!uid) return null;
+    const userWorks = await getNativeFsSnapshotData<UserWork[]>(
+      `fs:user_works:${uid}`
+    );
+    if (!Array.isArray(userWorks) || userWorks.length === 0) return null;
+
+    const sortedWorks = [
+      ...userWorks.filter((w) => w.status === "CURRENT"),
+      ...userWorks.filter((w) => w.status !== "CURRENT"),
+    ];
+    const ids = sortedWorks
+      .slice(0, 20)
+      .map((w) => parseInt(w.work_id, 10))
+      .filter((n) => !Number.isNaN(n) && n > 0);
+    if (ids.length === 0) return null;
+
+    const mediaList = await getNativeCachedMediaMany(ids);
+    const byId = new Map<string, AniListMedia>();
+    mediaList.forEach((m) => byId.set(String(m.id), m));
+
+    for (const w of sortedWorks) {
+      const m = byId.get(String(w.work_id));
+      const cover = pickCoverUrl(m);
+      if (m && cover) {
+        return {
+          workId: String(w.work_id),
+          title: getAniListTitle(m),
+          coverUrl: cover,
+        };
+      }
+    }
+  } catch {
+    // Ignore fallback lookup errors
+  }
+  return null;
+}
+
 export async function scheduleTestOfflineReleaseNotification(
-  delaySeconds: number = 5
+  delaySeconds: number = 5,
+  sample?: {
+    workId?: string;
+    title?: string;
+    coverUrl?: string;
+  }
 ): Promise<{ scheduledAtMs: number; exact: boolean }> {
   if (!isNativeApp()) {
     throw new Error("Nur in der Android-App verfügbar.");
@@ -471,47 +615,44 @@ export async function scheduleTestOfflineReleaseNotification(
     perm = await LocalNotifications.requestPermissions();
   }
   if (perm.display !== "granted") {
-    throw new Error("Benachrichtigungs-Berechtigung in Android nicht erteilt.");
+    throw new Error(
+      "Benachrichtigungs-Berechtigung in Android nicht erteilt."
+    );
   }
 
   await ensureDefaultChannel();
 
-  let exact = false;
-  try {
-    const exactCheck = await LocalNotifications.checkExactNotificationSetting();
-    exact = exactCheck.exact_alarm === "granted";
-  } catch {
-    exact = false;
-  }
+  const resolvedSample =
+    sample?.workId || sample?.coverUrl
+      ? sample
+      : (await resolveFallbackTestSample()) || undefined;
 
   const scheduledAtMs = Date.now() + Math.max(2, delaySeconds) * 1000;
-  await LocalNotifications.schedule({
-    notifications: [
-      {
-        id: TEST_NOTIF_ID,
-        title: "AniPulse Offline-Test",
-        body: "Lokale Release-Benachrichtigungen funktionieren (auch im Flugmodus)!",
-        channelId: CHANNEL_ID,
-        smallIcon: "ic_stat_anipulse",
-        iconColor: "#10b981",
-        autoCancel: true,
-        foreground: true,
-        isExactNotification: exact,
-        isExactMandatory: false,
-        schedule: {
-          at: new Date(scheduledAtMs),
-          allowWhileIdle: true,
-        },
-        extra: {
-          kind: "offline_release_test",
-          link: "/calendar",
-          airingAtSec: Math.floor(scheduledAtMs / 1000),
-        },
-      },
-    ],
+  const plugin = getOfflineNotifPlugin();
+  if (!plugin) {
+    throw new Error("Offline-Benachrichtigungs-Plugin nicht verfügbar.");
+  }
+
+  const body = resolvedSample?.title
+    ? `${resolvedSample.title} · Lokale Benachrichtigung mit Cover (funktioniert auch im Flugmodus)!`
+    : "Lokale Release-Benachrichtigungen funktionieren (auch im Flugmodus)!";
+
+  const res = await plugin.scheduleTestNotification({
+    id: TEST_NOTIF_ID,
+    title: "AniPulse Offline-Test",
+    body,
+    atMs: scheduledAtMs,
+    link: resolvedSample?.workId
+      ? `/work/${resolvedSample.workId}`
+      : "/calendar",
+    workId: resolvedSample?.workId || "",
+    coverUrl: resolvedSample?.coverUrl || "",
   });
 
-  return { scheduledAtMs, exact };
+  return {
+    scheduledAtMs: res?.scheduledAtMs ?? scheduledAtMs,
+    exact: Boolean(res?.exact),
+  };
 }
 
 export function setupNativeLocalNotificationListeners(
@@ -522,18 +663,37 @@ export function setupNativeLocalNotificationListeners(
   const handles: PluginListenerHandle[] = [];
   let disposed = false;
 
-  LocalNotifications.addListener("localNotificationReceived", (notification) => {
-    const extra = notification?.extra as Record<string, unknown> | undefined;
-    if (
-      extra?.kind === "offline_release" ||
-      extra?.kind === "offline_release_test"
-    ) {
-      useAppStore.getState().triggerReload();
-      const title = notification.title || "AniPulse";
-      const body = notification.body || "";
-      toast.info(body ? `${title}: ${body}` : title);
+  const plugin = getOfflineNotifPlugin();
+  if (plugin) {
+    plugin
+      .addListener("offlineNotificationFired", (notification) => {
+        useAppStore.getState().triggerReload();
+        const title = notification?.title || "AniPulse";
+        const body = notification?.body || "";
+        toast.info(body ? `${title}: ${body}` : title);
+      })
+      .then((h) => {
+        if (disposed) h.remove().catch(() => {});
+        else handles.push(h);
+      })
+      .catch(() => {});
+  }
+
+  LocalNotifications.addListener(
+    "localNotificationReceived",
+    (notification) => {
+      const extra = notification?.extra as Record<string, unknown> | undefined;
+      if (
+        extra?.kind === "offline_release" ||
+        extra?.kind === "offline_release_test"
+      ) {
+        useAppStore.getState().triggerReload();
+        const title = notification.title || "AniPulse";
+        const body = notification.body || "";
+        toast.info(body ? `${title}: ${body}` : title);
+      }
     }
-  })
+  )
     .then((h) => {
       if (disposed) h.remove().catch(() => {});
       else handles.push(h);

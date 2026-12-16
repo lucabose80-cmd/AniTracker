@@ -22,6 +22,7 @@ import com.getcapacitor.BridgeActivity;
 import java.lang.reflect.Method;
 import java.util.List;
 
+import de.lucabose.anipulse.notif.AniPulseOfflineNotifPlugin;
 import de.lucabose.anipulse.widget.AniPulseWidgetPlugin;
 import de.lucabose.anipulse.widget.WidgetConstants;
 
@@ -32,6 +33,7 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         ensureFirebaseAppInitialized();
         registerPlugin(AniPulseWidgetPlugin.class);
+        registerPlugin(AniPulseOfflineNotifPlugin.class);
         super.onCreate(savedInstanceState);
 
         int bgColor = Color.parseColor("#0f1115");

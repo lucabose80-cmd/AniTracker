@@ -538,7 +538,34 @@ export default function ProfilePage() {
     if (!nativeApp || localNotifBusy) return;
     setLocalNotifBusy(true);
     try {
-      const res = await scheduleTestOfflineReleaseNotification(5);
+      const sampleWork =
+        allWorks.find(
+          (w) =>
+            w.status === "CURRENT" &&
+            (aniListDetails[w.work_id]?.coverImage?.large ||
+              aniListDetails[w.work_id]?.coverImage?.medium)
+        ) ||
+        allWorks.find(
+          (w) =>
+            aniListDetails[w.work_id]?.coverImage?.large ||
+            aniListDetails[w.work_id]?.coverImage?.medium
+        );
+      const sampleMedia = sampleWork
+        ? aniListDetails[sampleWork.work_id]
+        : undefined;
+      const sample =
+        sampleWork && sampleMedia
+          ? {
+              workId: sampleWork.work_id,
+              title: getAniListTitle(sampleMedia),
+              coverUrl:
+                sampleMedia.coverImage?.large ||
+                sampleMedia.coverImage?.medium ||
+                undefined,
+            }
+          : undefined;
+
+      const res = await scheduleTestOfflineReleaseNotification(5, sample);
       toast.success(
         res.exact
           ? "Test-Benachrichtigung in 5 Sek. geplant — sperre jetzt das Handy oder teste den Flugmodus."
