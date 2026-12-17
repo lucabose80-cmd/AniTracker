@@ -8,12 +8,19 @@ import {
   arrayUnion,
 } from "firebase/firestore";
 import { UserProfile } from "@/types/database";
+import {
+  assertNativeOnlineWrite,
+  isNativeOffline,
+  patchNativeCachedUserProfile,
+  withNativeOfflineRead,
+} from "@/lib/nativeOffline";
 
 export async function createUserProfile(
   uid: string,
   username: string,
   email: string
 ) {
+  assertNativeOnlineWrite("Profil-Erstellung");
   if (!db) throw new Error("Firestore ist nicht initialisiert");
 
   const docRef = doc(db, "users", uid);
@@ -35,34 +42,51 @@ export async function createUserProfile(
 
 export async function getUserProfile(uid: string): Promise<UserProfile | null> {
   if (!db) return null;
-  const docRef = doc(db, "users", uid);
-  const docSnap = await getDoc(docRef);
+  const firestore = db;
 
-  if (docSnap && docSnap.exists()) {
-    const data = docSnap.data() as UserProfile;
-    return {
-      ...data,
-      uid: data.uid || docSnap.id,
-    };
-  }
-  return null;
+  return withNativeOfflineRead(
+    `fs:user_profile:${uid}`,
+    async () => {
+      const docRef = doc(firestore, "users", uid);
+      const docSnap = await getDoc(docRef);
+
+      if (docSnap && docSnap.exists()) {
+        const data = docSnap.data() as UserProfile;
+        return {
+          ...data,
+          uid: data.uid || docSnap.id,
+        };
+      }
+      return null;
+    },
+    null
+  );
 }
 
 export async function getAllUserProfiles(): Promise<UserProfile[]> {
   if (!db) return [];
-  const snapshot = await getDocs(collection(db, "users"));
-  const profiles: UserProfile[] = [];
-  snapshot.forEach((docSnap) => {
-    const data = docSnap.data() as UserProfile;
-    profiles.push({
-      ...data,
-      uid: data.uid || docSnap.id,
-    });
-  });
-  return profiles;
+  const firestore = db;
+
+  return withNativeOfflineRead(
+    "fs:all_profiles",
+    async () => {
+      const snapshot = await getDocs(collection(firestore, "users"));
+      const profiles: UserProfile[] = [];
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data() as UserProfile;
+        profiles.push({
+          ...data,
+          uid: data.uid || docSnap.id,
+        });
+      });
+      return profiles;
+    },
+    []
+  );
 }
 
 export async function addToHistory(uid: string, workId: string) {
+  if (isNativeOffline()) return;
   if (!db) return;
   const docRef = doc(db, "users", uid);
   await setDoc(
@@ -79,6 +103,7 @@ export async function updateNotificationSettings(
   uid: string,
   settings: NonNullable<UserProfile["notification_settings"]>
 ) {
+  assertNativeOnlineWrite("Benachrichtigungs-Einstellungen");
   if (!db) return;
   const docRef = doc(db, "users", uid);
   await setDoc(
@@ -89,6 +114,7 @@ export async function updateNotificationSettings(
     },
     { merge: true }
   );
+  patchNativeCachedUserProfile(uid, { notification_settings: settings });
 }
 
 export async function updateUserProfileData(
@@ -96,6 +122,7 @@ export async function updateUserProfileData(
   username: string,
   avatar_url: string
 ) {
+  assertNativeOnlineWrite("Profil-Bearbeitung");
   if (!db) return;
   const docRef = doc(db, "users", uid);
   await setDoc(

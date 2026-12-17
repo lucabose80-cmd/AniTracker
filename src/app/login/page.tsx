@@ -6,12 +6,15 @@ import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   GoogleAuthProvider,
+  signInWithCredential,
   signInWithPopup,
   sendPasswordResetEmail,
 } from "firebase/auth";
 import { useRouter } from "next/navigation";
 import { Eye, EyeOff, Loader2, LogIn, UserPlus } from "lucide-react";
 import { createUserProfile } from "@/lib/db/users";
+import { useIsNativeApp } from "@/lib/platform";
+import { getNativeGoogleIdToken } from "@/lib/nativeBridge";
 
 function mapFirebaseAuthError(err: unknown, fallback: string): string {
   const code =
@@ -38,6 +41,9 @@ function mapFirebaseAuthError(err: unknown, fallback: string): string {
     case "auth/network-request-failed":
       return "Keine Netzwerkverbindung. Bitte prüfe dein Internet.";
     default:
+      if (!code && err instanceof Error && err.message) {
+        return err.message;
+      }
       return fallback;
   }
 }
@@ -50,6 +56,7 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [resetMessage, setResetMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const nativeApp = useIsNativeApp();
   const router = useRouter();
 
   const handleEmailAuth = async (e: React.FormEvent) => {
@@ -137,9 +144,13 @@ export default function LoginPage() {
     }
 
     setIsSubmitting(true);
-    const provider = new GoogleAuthProvider();
     try {
-      const userCredential = await signInWithPopup(auth, provider);
+      const userCredential = nativeApp
+        ? await signInWithCredential(
+            auth,
+            GoogleAuthProvider.credential(await getNativeGoogleIdToken())
+          )
+        : await signInWithPopup(auth, new GoogleAuthProvider());
       const user = userCredential.user;
 
       try {

@@ -1,15 +1,29 @@
-import { redirect } from "next/navigation";
+"use client";
 
-export default async function SocialPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ activity_id?: string; comment_id?: string }>;
-}) {
-  const params = await searchParams;
-  const query = new URLSearchParams();
-  if (params.activity_id) query.set("activity_id", params.activity_id);
-  if (params.comment_id) query.set("comment_id", params.comment_id);
+import { Suspense, useEffect } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 
-  const qs = query.toString();
-  redirect(qs ? `/?${qs}` : "/");
+function SocialRedirectInner() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+
+  useEffect(() => {
+    const query = new URLSearchParams();
+    const activityId = searchParams?.get("activity_id");
+    const commentId = searchParams?.get("comment_id");
+    if (activityId) query.set("activity_id", activityId);
+    if (commentId) query.set("comment_id", commentId);
+    const qs = query.toString();
+    router.replace(qs ? `/?${qs}` : "/");
+  }, [router, searchParams]);
+
+  return null;
+}
+
+export default function SocialPage() {
+  return (
+    <Suspense fallback={null}>
+      <SocialRedirectInner />
+    </Suspense>
+  );
 }

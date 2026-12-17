@@ -7,6 +7,8 @@ import {
 } from "firebase/messaging";
 import { app, db } from "./firebase";
 import { doc, setDoc, updateDoc, arrayUnion, arrayRemove } from "firebase/firestore";
+import { isNativeApp } from "./platform";
+import { requestNativePushToken, syncNativePushToken } from "./nativeBridge";
 
 // Hardcoded VAPID Key provided by user
 const VAPID_KEY =
@@ -21,6 +23,9 @@ export async function ensureServiceWorkerRegistration(): Promise<ServiceWorkerRe
 }
 
 export const requestForToken = async (userId: string): Promise<string | undefined> => {
+  if (isNativeApp()) {
+    return await requestNativePushToken(userId);
+  }
   if (typeof window !== "undefined" && "serviceWorker" in navigator) {
     try {
       const messaging = getMessaging(app);
@@ -76,6 +81,9 @@ export const requestForToken = async (userId: string): Promise<string | undefine
 export const syncExistingPushToken = async (
   userId: string
 ): Promise<string | null> => {
+  if (isNativeApp()) {
+    return await syncNativePushToken(userId);
+  }
   if (
     typeof window === "undefined" ||
     !("serviceWorker" in navigator) ||
@@ -110,6 +118,7 @@ export const syncExistingPushToken = async (
 };
 
 export const setupOnMessage = (callback: (payload: MessagePayload) => void) => {
+  if (isNativeApp()) return () => {};
   if (typeof window !== "undefined" && "serviceWorker" in navigator) {
     try {
       const messaging = getMessaging(app);
@@ -122,6 +131,9 @@ export const setupOnMessage = (callback: (payload: MessagePayload) => void) => {
 };
 
 export const repairToken = async (userId: string) => {
+  if (isNativeApp()) {
+    return await requestNativePushToken(userId);
+  }
   if (typeof window !== "undefined" && "serviceWorker" in navigator) {
     try {
       const messaging = getMessaging(app);

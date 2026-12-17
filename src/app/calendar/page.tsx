@@ -10,6 +10,7 @@ import {
   computeWorkReleaseInfo,
   formatPauseStatusLabel,
   getCalendarOverrides,
+  getDeviceTimezoneInfo,
 } from "@/lib/db/calendar";
 import {
   getPausedWorksMap,
@@ -33,6 +34,8 @@ import {
   Check,
 } from "lucide-react";
 import Link from "next/link";
+import { isNativeApp, useIsNativeApp, workHref } from "@/lib/platform";
+import { syncNativeReleaseNotifications } from "@/lib/nativeReleaseNotifications";
 import { format, formatDistanceToNow } from "date-fns";
 import { de } from "date-fns/locale";
 import { usePathname } from "next/navigation";
@@ -79,6 +82,7 @@ function getUnscheduledStatusText(status?: string) {
 export default function CalendarPage() {
   const contentType = useAppStore((s) => s.contentType);
   const reloadTrigger = useAppStore((s) => s.reloadTrigger);
+  const nativeApp = useIsNativeApp();
 
   const [scheduledAnime, setScheduledAnime] = useState<
     ScheduledCalendarEntry[]
@@ -223,12 +227,32 @@ export default function CalendarPage() {
         setUnscheduledAnime(unscheduledA);
         setScheduledManga(scheduledM);
         setUnscheduledManga(unscheduledM);
+
+        if (isNativeApp()) {
+          syncNativeReleaseNotifications({
+            userId: user.uid,
+            userWorks: works,
+            aniListDetails: mediaMap,
+            calendarOverrides: overrides,
+            pausedWorksMap: pauses,
+          }).catch(() => {});
+        }
       } else {
         setAllMediaById({});
         setScheduledAnime([]);
         setUnscheduledAnime([]);
         setScheduledManga([]);
         setUnscheduledManga([]);
+
+        if (isNativeApp()) {
+          syncNativeReleaseNotifications({
+            userId: user.uid,
+            userWorks: works,
+            aniListDetails: {},
+            calendarOverrides: {},
+            pausedWorksMap: {},
+          }).catch(() => {});
+        }
       }
     } catch (err) {
       console.error(err);
@@ -390,6 +414,11 @@ export default function CalendarPage() {
     return counts;
   }, [scheduledForCurrentType]);
 
+  const deviceTzInfo = useMemo(
+    () => (nativeApp ? getDeviceTimezoneInfo(nowMs) : null),
+    [nativeApp, nowMs]
+  );
+
   const visibleDays = useMemo(() => {
     if (selectedDayFilter === "ALL") return orderedDays;
     return orderedDays.filter((d) => d.value === selectedDayFilter);
@@ -413,6 +442,17 @@ export default function CalendarPage() {
           {scheduledForCurrentType.length} geplant
         </span>
       </div>
+
+      {nativeApp && deviceTzInfo?.differsFromBerlin && (
+        <div className="flex items-center gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-200 leading-snug">
+          <Clock size={14} className="text-sky-300 shrink-0" />
+          <span>
+            Reise-Zeitzone: <strong>{deviceTzInfo.timeZone}</strong> (
+            {deviceTzInfo.offsetLabel}) · Release-Zeiten automatisch aus
+            MEZ/MESZ in deine Ortszeit umgerechnet.
+          </span>
+        </div>
+      )}
 
       {!isLoggedIn ? (
         <div className="bg-surface-elevated border border-gray-800 rounded-xl p-6 text-center text-gray-400 flex flex-col items-center gap-3">
@@ -451,7 +491,7 @@ export default function CalendarPage() {
                       className="flex items-center justify-between gap-2 bg-surface/90 border border-amber-500/20 rounded-xl p-2"
                     >
                       <Link
-                        href={`/work/${strId}`}
+                        href={workHref(strId)}
                         className="flex items-center gap-2.5 min-w-0 flex-1"
                       >
                         {cover ? (
@@ -675,7 +715,7 @@ export default function CalendarPage() {
 
                         return (
                           <Link
-                            href={`/work/${strId}`}
+                            href={workHref(strId)}
                             key={strId}
                             className="flex items-center gap-3 p-2.5 bg-surface-elevated border border-gray-800/90 hover:border-accent-border-strong rounded-xl transition-colors group"
                           >
@@ -829,7 +869,7 @@ export default function CalendarPage() {
                     return (
                       <Link
                         key={strId}
-                        href={`/work/${strId}`}
+                        href={workHref(strId)}
                         className="flex items-center gap-2.5 p-2 bg-surface border border-gray-800 hover:border-accent-border-strong rounded-xl transition-colors group"
                       >
                         {cover ? (

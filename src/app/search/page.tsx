@@ -31,6 +31,7 @@ import {
   Trash2,
 } from "lucide-react";
 import Link from "next/link";
+import { workHref } from "@/lib/platform";
 import {
   saveUserWork,
   getAllUserWorks,
@@ -1136,7 +1137,7 @@ function SearchContent() {
 
               return (
                 <Link
-                  href={`/work/${work.id}`}
+                  href={workHref(work.id)}
                   key={work.id}
                   className={`group relative overflow-hidden rounded-xl border ${
                     hasFriendTracking

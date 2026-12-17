@@ -1,4 +1,9 @@
 import { NextResponse } from "next/server";
+import { corsOptionsResponse, withCors } from "@/lib/cors";
+
+export async function OPTIONS() {
+  return corsOptionsResponse();
+}
 
 const DEFAULT_ICON_URL =
   "https://anitracker-delta.vercel.app/anipulse-192x192.png";
@@ -97,9 +102,11 @@ export async function POST(req: Request) {
     } = await req.json();
 
     if (!targetUserId || !title || !body || !type) {
-      return NextResponse.json(
-        { error: "Missing required fields" },
-        { status: 400 }
+      return withCors(
+        NextResponse.json(
+          { error: "Missing required fields" },
+          { status: 400 }
+        )
       );
     }
 
@@ -121,6 +128,18 @@ export async function POST(req: Request) {
         const payload = {
           notification: { title, body },
           data: { link: link || "/", type, tag: resolvedTag, icon: iconUrl },
+          android: {
+            priority: "high" as const,
+            notification: {
+              channelId: "anipulse_default",
+              icon: "ic_stat_anipulse",
+              color: "#10b981",
+              tag: resolvedTag,
+              ...(iconUrl && iconUrl !== DEFAULT_ICON_URL
+                ? { imageUrl: iconUrl }
+                : {}),
+            },
+          },
           webpush: {
             headers: {
               Urgency: "high",
@@ -202,26 +221,32 @@ export async function POST(req: Request) {
       });
 
       if (tokens.length === 0) {
-        return NextResponse.json({
-          message: "No FCM tokens found",
-          successCount: 0,
-        });
+        return withCors(
+          NextResponse.json({
+            message: "No FCM tokens found",
+            successCount: 0,
+          })
+        );
       }
 
       const { successCount, failureCount } = await sendChunked(
         tokens,
         tokenToUserIds
       );
-      return NextResponse.json({
-        success: true,
-        successCount,
-        failureCount,
-      });
+      return withCors(
+        NextResponse.json({
+          success: true,
+          successCount,
+          failureCount,
+        })
+      );
     }
 
     const userDoc = await adminDb.collection("users").doc(targetUserId).get();
     if (!userDoc.exists) {
-      return NextResponse.json({ error: "User not found" }, { status: 404 });
+      return withCors(
+        NextResponse.json({ error: "User not found" }, { status: 404 })
+      );
     }
 
     const userData = userDoc.data();
@@ -236,28 +261,34 @@ export async function POST(req: Request) {
       : [];
 
     if (!forceNotification && settings[type] === false) {
-      return NextResponse.json({ message: "Notification disabled by user" });
+      return withCors(
+        NextResponse.json({ message: "Notification disabled by user" })
+      );
     }
 
     if (tokens.length === 0) {
-      return NextResponse.json({
-        message: "No FCM tokens found for user",
-        successCount: 0,
-      });
+      return withCors(
+        NextResponse.json({
+          message: "No FCM tokens found for user",
+          successCount: 0,
+        })
+      );
     }
 
     const tokenMap = new Map<string, string[]>();
     tokens.forEach((tk) => tokenMap.set(tk, [targetUserId]));
 
     const { successCount, failureCount } = await sendChunked(tokens, tokenMap);
-    return NextResponse.json({
-      success: true,
-      successCount,
-      failureCount,
-    });
+    return withCors(
+      NextResponse.json({
+        success: true,
+        successCount,
+        failureCount,
+      })
+    );
   } catch (error: unknown) {
     console.error("Error sending notification:", error);
     const message = error instanceof Error ? error.message : "Unknown error";
-    return NextResponse.json({ error: message }, { status: 500 });
+    return withCors(NextResponse.json({ error: message }, { status: 500 }));
   }
 }

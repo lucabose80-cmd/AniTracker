@@ -4,6 +4,10 @@ import { useEffect } from "react";
 import { useAppStore, applyAccentThemeToDocument } from "@/lib/store";
 import { auth, db } from "@/lib/firebase";
 import { syncExistingPushToken, setupOnMessage } from "@/lib/fcm";
+import { isNativeApp } from "@/lib/platform";
+import { refreshNativeOutboxCount } from "@/lib/nativeOffline";
+import { syncNativeOfflineOutbox } from "@/lib/nativeOfflineSync";
+import { scheduleNativeReleaseNotificationsDebounced } from "@/lib/nativeReleaseNotifications";
 import type { User } from "firebase/auth";
 
 export function ServiceWorkerManager() {
@@ -17,9 +21,10 @@ export function ServiceWorkerManager() {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    const nativeApp = isNativeApp();
 
-    // Register /sw.js and unregister legacy firebase-messaging-sw.js
-    if ("serviceWorker" in navigator) {
+    // Register /sw.js and unregister legacy firebase-messaging-sw.js (Web only; native uses Capgo + Capacitor Push)
+    if (!nativeApp && "serviceWorker" in navigator) {
       navigator.serviceWorker
         .getRegistrations()
         .then(async (registrations) => {
@@ -44,44 +49,82 @@ export function ServiceWorkerManager() {
         .catch(console.warn);
     }
 
-    // Online/Offline Detection
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
+    if (nativeApp) {
+      refreshNativeOutboxCount().catch(() => {});
+    }
+
+    // Online/Offline Detection (Web stays unchanged; native app syncs outbox + reloads on offline -> online)
+    let wasOffline = !navigator.onLine;
+    const syncNativeNetworkState = (online: boolean, allowReload: boolean) => {
+      setIsOnline(online);
+      if (!nativeApp) return;
+      if (online) {
+        const shouldFallbackReload = wasOffline && allowReload;
+        wasOffline = false;
+        syncNativeOfflineOutbox()
+          .then((res) => {
+            if (res.synced === 0 && shouldFallbackReload) {
+              useAppStore.getState().triggerReload();
+            }
+          })
+          .catch(() => {
+            if (shouldFallbackReload) {
+              useAppStore.getState().triggerReload();
+            }
+          });
+      } else {
+        wasOffline = true;
+      }
+    };
+
+    const handleOnline = () => syncNativeNetworkState(true, true);
+    const handleOffline = () => syncNativeNetworkState(false, false);
+    const handleVisibilityChange = () => {
+      if (nativeApp && document.visibilityState === "visible") {
+        syncNativeNetworkState(navigator.onLine, true);
+      }
+    };
+
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
-    setIsOnline(navigator.onLine);
+    if (nativeApp) {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+    syncNativeNetworkState(navigator.onLine, false);
 
-    // Foreground push handler
-    const unsubscribeForegroundFcm = setupOnMessage((payload) => {
-      if (
-        typeof Notification !== "undefined" &&
-        Notification.permission === "granted" &&
-        payload?.notification
-      ) {
-        navigator.serviceWorker.ready
-          .then((reg) => {
-            const notifTag =
-              payload.data?.tag ||
-              `anipulse-fg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-            const notifIcon =
-              payload.notification?.icon ||
-              payload.data?.icon ||
-              "/anipulse-192x192.png";
-            reg.showNotification(payload.notification?.title || "AniPulse", {
-              body: payload.notification?.body || "",
-              icon: notifIcon,
-              badge: "/anipulse-badge-96.png",
-              tag: notifTag,
-              renotify: true,
-              requireInteraction: true,
-              silent: false,
-              vibrate: [200, 100, 200],
-              data: payload.data,
-            } as NotificationOptions);
-          })
-          .catch(() => {});
-      }
-    });
+    // Foreground push handler (Web only; native foreground push handled in NativeAppManager)
+    const unsubscribeForegroundFcm = !nativeApp
+      ? setupOnMessage((payload) => {
+          if (
+            typeof Notification !== "undefined" &&
+            Notification.permission === "granted" &&
+            payload?.notification
+          ) {
+            navigator.serviceWorker.ready
+              .then((reg) => {
+                const notifTag =
+                  payload.data?.tag ||
+                  `anipulse-fg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                const notifIcon =
+                  payload.notification?.icon ||
+                  payload.data?.icon ||
+                  "/anipulse-192x192.png";
+                reg.showNotification(payload.notification?.title || "AniPulse", {
+                  body: payload.notification?.body || "",
+                  icon: notifIcon,
+                  badge: "/anipulse-badge-96.png",
+                  tag: notifTag,
+                  renotify: true,
+                  requireInteraction: true,
+                  silent: false,
+                  vibrate: [200, 100, 200],
+                  data: payload.data,
+                } as NotificationOptions);
+              })
+              .catch(() => {});
+          }
+        })
+      : () => {};
 
     let unsubscribeVersionListener: (() => void) | null = null;
     let unsubscribeNotifications: (() => void) | null = null;
@@ -144,8 +187,18 @@ export function ServiceWorkerManager() {
         cleanupUserListeners();
 
         if (user && !isDisposed) {
-          setupVersionCheck(user);
-          syncExistingPushToken(user.uid).catch(console.warn);
+          if (!nativeApp) {
+            setupVersionCheck(user);
+          }
+          if (!nativeApp || navigator.onLine) {
+            syncExistingPushToken(user.uid).catch(console.warn);
+          }
+          if (nativeApp && navigator.onLine) {
+            syncNativeOfflineOutbox().catch(() => {});
+          }
+          if (nativeApp) {
+            scheduleNativeReleaseNotificationsDebounced(user.uid);
+          }
 
           const { collection, query, where, onSnapshot } = await import(
             "firebase/firestore"
@@ -187,6 +240,9 @@ export function ServiceWorkerManager() {
       isDisposed = true;
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
+      if (nativeApp) {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
       if (unsubscribeForegroundFcm) unsubscribeForegroundFcm();
       cleanupUserListeners();
       if (unsubscribeAuth) unsubscribeAuth();

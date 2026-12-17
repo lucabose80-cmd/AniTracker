@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { Download } from "lucide-react";
+import { isNativeApp } from "@/lib/platform";
 
 interface BeforeInstallPromptEvent extends Event {
   readonly platforms: string[];
@@ -17,6 +18,7 @@ export function PWAInstallPrompt() {
     useState<BeforeInstallPromptEvent | null>(null);
 
   useEffect(() => {
+    if (isNativeApp()) return;
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
       setDeferredPrompt(e as BeforeInstallPromptEvent);
@@ -39,7 +41,7 @@ export function PWAInstallPrompt() {
     setDeferredPrompt(null);
   };
 
-  if (!deferredPrompt) {
+  if (isNativeApp() || !deferredPrompt) {
     return null;
   }
 

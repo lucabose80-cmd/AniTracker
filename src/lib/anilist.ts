@@ -1,4 +1,13 @@
 import { AniListMedia } from "@/types/anilist";
+import { isNativeApp } from "@/lib/platform";
+import {
+  isNativeOffline,
+  getNativeCachedMedia,
+  getNativeCachedMediaMany,
+  setNativeCachedMediaBatch,
+  getNativeCachedQuery,
+  setNativeCachedQuery,
+} from "@/lib/nativeOffline";
 
 const ANILIST_API_URL = "https://graphql.anilist.co";
 
@@ -18,6 +27,24 @@ function trimMap<K, V>(map: Map<K, V>, maxEntries: number) {
     removed++;
     if (removed >= excess) break;
   }
+}
+
+async function readNativeSingleMediaFallback<T>(
+  query: string,
+  variables: Record<string, unknown>
+): Promise<T | null> {
+  if (!isNativeApp()) return null;
+  if (
+    query.includes("Media(id:") &&
+    typeof variables.id === "number" &&
+    variables.id > 0
+  ) {
+    const media = await getNativeCachedMedia(variables.id);
+    if (media) {
+      return { Media: media } as T;
+    }
+  }
+  return null;
 }
 
 async function notifyRateLimit(delayMs: number) {
@@ -52,6 +79,27 @@ export async function fetchAniList<T = unknown>(
   // 2. Return in-flight promise if currently fetching
   if (IN_FLIGHT_REQUESTS.has(cacheKey)) {
     return IN_FLIGHT_REQUESTS.get(cacheKey) as Promise<T>;
+  }
+
+  // 3. Native offline fast-path (avoids 15s timeout and serves persisted IDB data)
+  if (isNativeOffline()) {
+    if (cached) {
+      return cached.data as T;
+    }
+    const persisted = await getNativeCachedQuery<T>(cacheKey);
+    if (persisted !== null) {
+      MEMORY_CACHE.set(cacheKey, { data: persisted, timestamp: 0 });
+      trimMap(MEMORY_CACHE, MAX_CACHE_ENTRIES);
+      return persisted;
+    }
+    const mediaFallback = await readNativeSingleMediaFallback<T>(
+      query,
+      variables
+    );
+    if (mediaFallback !== null) {
+      return mediaFallback;
+    }
+    throw new Error("Offline – Daten nicht im lokalen Cache.");
   }
 
   // Run retry loop INSIDE the single in-flight promise so retries never deadlock on IN_FLIGHT_REQUESTS
@@ -109,6 +157,9 @@ export async function fetchAniList<T = unknown>(
           if (json?.data !== undefined && json?.data !== null) {
             MEMORY_CACHE.set(cacheKey, { data: json.data, timestamp: Date.now() });
             trimMap(MEMORY_CACHE, MAX_CACHE_ENTRIES);
+            if (isNativeApp() && query !== GET_WORKS_BATCH) {
+              setNativeCachedQuery(cacheKey, json.data);
+            }
           }
           return json?.data as T;
         } catch (err: unknown) {
@@ -124,6 +175,19 @@ export async function fetchAniList<T = unknown>(
           }
           if (cached) {
             return cached.data as T;
+          }
+          if (isNativeApp()) {
+            const persisted = await getNativeCachedQuery<T>(cacheKey);
+            if (persisted !== null) {
+              return persisted;
+            }
+            const mediaFallback = await readNativeSingleMediaFallback<T>(
+              query,
+              variables
+            );
+            if (mediaFallback !== null) {
+              return mediaFallback;
+            }
           }
           throw err;
         }
@@ -151,6 +215,25 @@ export async function fetchAniListBatch(ids: number[]): Promise<AniListMedia[]> 
     }
   }
 
+  if (idsToFetch.length > 0 && isNativeOffline()) {
+    const missingForIdb: number[] = [];
+    for (const id of idsToFetch) {
+      const stale = BATCH_CACHE.get(id);
+      if (stale) {
+        results.push(stale.data);
+      } else {
+        missingForIdb.push(id);
+      }
+    }
+    if (missingForIdb.length > 0) {
+      const persistedItems = await getNativeCachedMediaMany(missingForIdb);
+      for (const item of persistedItems) {
+        results.push(item);
+      }
+    }
+    return results;
+  }
+
   for (let i = 0; i < idsToFetch.length; i += 50) {
     const chunk = idsToFetch.slice(i, i + 50);
     if (chunk.length === 0) continue;
@@ -167,9 +250,29 @@ export async function fetchAniListBatch(ids: number[]): Promise<AniListMedia[]> 
           results.push(m);
         });
         trimMap(BATCH_CACHE, MAX_BATCH_CACHE_ENTRIES);
+        if (isNativeApp()) {
+          setNativeCachedMediaBatch(data.Page.media);
+        }
       }
     } catch (err) {
       console.warn("AniList batch fetch error", err);
+      if (isNativeApp()) {
+        const remainingIds: number[] = [];
+        for (const id of chunk) {
+          const stale = BATCH_CACHE.get(id);
+          if (stale) {
+            results.push(stale.data);
+          } else {
+            remainingIds.push(id);
+          }
+        }
+        if (remainingIds.length > 0) {
+          const persistedItems = await getNativeCachedMediaMany(remainingIds);
+          for (const item of persistedItems) {
+            results.push(item);
+          }
+        }
+      }
     }
   }
 

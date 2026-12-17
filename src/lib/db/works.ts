@@ -11,6 +11,14 @@ import {
   getDocs,
 } from "firebase/firestore";
 import { UserWork } from "@/types/database";
+import {
+  assertNativeOnlineWrite,
+  enqueueOfflineWorkPatch,
+  isNativeOffline,
+  patchNativeCachedUserWork,
+  withNativeOfflineRead,
+} from "@/lib/nativeOffline";
+import { scheduleNativeReleaseNotificationsDebounced } from "@/lib/nativeReleaseNotifications";
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
   const result: Record<string, unknown> = {};
@@ -36,6 +44,17 @@ export async function saveUserWork(
   workId: string,
   data: Partial<UserWork>
 ) {
+  const cleanData = stripUndefined(data as Record<string, unknown>);
+  if (isNativeOffline()) {
+    await enqueueOfflineWorkPatch(
+      userId,
+      workId,
+      cleanData as Partial<UserWork>,
+      "save"
+    );
+    scheduleNativeReleaseNotificationsDebounced(userId);
+    return;
+  }
   if (!db) throw new Error("Firestore ist nicht initialisiert");
 
   const docId = `${userId}_${workId}`;
@@ -43,7 +62,6 @@ export async function saveUserWork(
 
   const docSnap = await getDoc(docRef);
   const now = Date.now();
-  const cleanData = stripUndefined(data as Record<string, unknown>);
 
   if (docSnap.exists()) {
     await updateDoc(docRef, {
@@ -62,6 +80,14 @@ export async function saveUserWork(
       updated_at: now,
     });
   }
+
+  patchNativeCachedUserWork(userId, workId, {
+    ...(cleanData as Partial<UserWork>),
+    user_id: userId,
+    work_id: workId,
+    updated_at: now,
+  });
+  scheduleNativeReleaseNotificationsDebounced(userId);
 }
 
 // Holt die Tracking-Daten eines Users für ein spezifisches Werk
@@ -70,33 +96,47 @@ export async function getUserWork(
   workId: string
 ): Promise<UserWork | null> {
   if (!db) return null;
+  const firestore = db;
 
-  const docId = `${userId}_${workId}`;
-  const docRef = doc(db, "user_works", docId);
-  const docSnap = await getDoc(docRef);
+  return withNativeOfflineRead(
+    `fs:user_work:${userId}:${workId}`,
+    async () => {
+      const docId = `${userId}_${workId}`;
+      const docRef = doc(firestore, "user_works", docId);
+      const docSnap = await getDoc(docRef);
 
-  if (docSnap.exists()) {
-    return docSnap.data() as UserWork;
-  }
+      if (docSnap.exists()) {
+        return docSnap.data() as UserWork;
+      }
 
-  return null;
+      return null;
+    },
+    null
+  );
 }
 
 // Holt alle Werke eines Users
 export async function getAllUserWorks(userId: string): Promise<UserWork[]> {
   if (!db) return [];
+  const firestore = db;
 
   try {
-    const worksRef = collection(db, "user_works");
-    const q = query(worksRef, where("user_id", "==", userId));
-    const querySnapshot = await getDocs(q);
+    return await withNativeOfflineRead(
+      `fs:user_works:${userId}`,
+      async () => {
+        const worksRef = collection(firestore, "user_works");
+        const q = query(worksRef, where("user_id", "==", userId));
+        const querySnapshot = await getDocs(q);
 
-    const works: UserWork[] = [];
-    querySnapshot.forEach((docSnap) => {
-      works.push(docSnap.data() as UserWork);
-    });
+        const works: UserWork[] = [];
+        querySnapshot.forEach((docSnap) => {
+          works.push(docSnap.data() as UserWork);
+        });
 
-    return works;
+        return works;
+      },
+      []
+    );
   } catch (error) {
     console.error("Fehler beim Laden der Bibliothek:", error);
     return [];
@@ -106,14 +146,22 @@ export async function getAllUserWorks(userId: string): Promise<UserWork[]> {
 // Holt alle Werke aller Nutzer (für Community-Markierungen in der Suche)
 export async function getAllCommunityWorks(): Promise<UserWork[]> {
   if (!db) return [];
+  const firestore = db;
+
   try {
-    const worksRef = collection(db, "user_works");
-    const snap = await getDocs(worksRef);
-    const works: UserWork[] = [];
-    snap.forEach((docSnap) => {
-      works.push(docSnap.data() as UserWork);
-    });
-    return works;
+    return await withNativeOfflineRead(
+      "fs:community_works",
+      async () => {
+        const worksRef = collection(firestore, "user_works");
+        const snap = await getDocs(worksRef);
+        const works: UserWork[] = [];
+        snap.forEach((docSnap) => {
+          works.push(docSnap.data() as UserWork);
+        });
+        return works;
+      },
+      []
+    );
   } catch (error) {
     console.error("Fehler beim Laden der Community-Werke:", error);
     return [];
@@ -122,6 +170,7 @@ export async function getAllCommunityWorks(): Promise<UserWork[]> {
 
 // Löscht ein Werk aus der Bibliothek
 export async function removeUserWork(userId: string, workId: string) {
+  assertNativeOnlineWrite("Entfernen aus der Bibliothek");
   if (!db) return;
   const docId = `${userId}_${workId}`;
   const docRef = doc(db, "user_works", docId);
@@ -133,10 +182,21 @@ export async function updateEpisodeProgress(
   workId: string,
   current_episode: number
 ): Promise<void> {
+  if (isNativeOffline()) {
+    await enqueueOfflineWorkPatch(
+      userId,
+      workId,
+      { current_episode, auto_added: false },
+      "progress"
+    );
+    scheduleNativeReleaseNotificationsDebounced(userId);
+    return;
+  }
   if (!db) return;
   const docId = `${userId}_${workId}`;
   const docRef = doc(db, "user_works", docId);
   const docSnap = await getDoc(docRef);
+  const now = Date.now();
 
   if (docSnap.exists()) {
     await updateDoc(docRef, {
@@ -144,7 +204,7 @@ export async function updateEpisodeProgress(
       work_id: workId,
       current_episode,
       auto_added: false,
-      updated_at: Date.now(),
+      updated_at: now,
     });
   } else {
     // Always supply required user_id, work_id, status & priority_tier so Firestore rules accept creation
@@ -155,9 +215,16 @@ export async function updateEpisodeProgress(
       priority_tier: 3,
       current_episode,
       auto_added: false,
-      updated_at: Date.now(),
+      updated_at: now,
     });
   }
+
+  patchNativeCachedUserWork(userId, workId, {
+    current_episode,
+    auto_added: false,
+    updated_at: now,
+  });
+  scheduleNativeReleaseNotificationsDebounced(userId);
 }
 
 export async function updateUserWorkStatus(
@@ -165,10 +232,21 @@ export async function updateUserWorkStatus(
   workId: string,
   status: UserWork["status"]
 ): Promise<void> {
+  if (isNativeOffline()) {
+    await enqueueOfflineWorkPatch(
+      userId,
+      workId,
+      { status, auto_added: false },
+      "status"
+    );
+    scheduleNativeReleaseNotificationsDebounced(userId);
+    return;
+  }
   if (!db) return;
   const docId = `${userId}_${workId}`;
   const docRef = doc(db, "user_works", docId);
   const docSnap = await getDoc(docRef);
+  const now = Date.now();
 
   if (docSnap.exists()) {
     await updateDoc(docRef, {
@@ -176,7 +254,7 @@ export async function updateUserWorkStatus(
       work_id: workId,
       status,
       auto_added: false,
-      updated_at: Date.now(),
+      updated_at: now,
     });
   } else {
     await setDoc(docRef, {
@@ -186,7 +264,14 @@ export async function updateUserWorkStatus(
       priority_tier: 3,
       current_episode: 0,
       auto_added: false,
-      updated_at: Date.now(),
+      updated_at: now,
     });
   }
+
+  patchNativeCachedUserWork(userId, workId, {
+    status,
+    auto_added: false,
+    updated_at: now,
+  });
+  scheduleNativeReleaseNotificationsDebounced(userId);
 }

@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
+import { corsOptionsResponse, withCors } from "@/lib/cors";
 
 export const dynamic = "force-dynamic";
+
+export async function OPTIONS() {
+  return corsOptionsResponse();
+}
 
 type DismissAction =
   | "delete_notification"
@@ -54,7 +59,9 @@ export async function POST(req: Request) {
     const authHeader = req.headers.get("authorization") || "";
     const match = authHeader.match(/^Bearer\s+(.+)$/i);
     if (!match) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      return withCors(
+        NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+      );
     }
 
     const { verifyFirebaseIdToken, adminDb } = await import("@/lib/firebase-admin");
@@ -63,7 +70,9 @@ export async function POST(req: Request) {
       const decoded = await verifyFirebaseIdToken(match[1]);
       uid = decoded.uid;
     } catch {
-      return NextResponse.json({ error: "Invalid auth token" }, { status: 401 });
+      return withCors(
+        NextResponse.json({ error: "Invalid auth token" }, { status: 401 })
+      );
     }
 
     const body = await req.json();
@@ -73,7 +82,9 @@ export async function POST(req: Request) {
     const nowIso = new Date().toISOString();
 
     if (!action) {
-      return NextResponse.json({ error: "Missing action" }, { status: 400 });
+      return withCors(
+        NextResponse.json({ error: "Missing action" }, { status: 400 })
+      );
     }
 
     // 1. Soft-delete a single InAppNotification
@@ -81,21 +92,25 @@ export async function POST(req: Request) {
       const notificationId =
         typeof body.notificationId === "string" ? body.notificationId.trim() : "";
       if (!notificationId) {
-        return NextResponse.json({ error: "Missing notificationId" }, { status: 400 });
+        return withCors(
+          NextResponse.json({ error: "Missing notificationId" }, { status: 400 })
+        );
       }
 
       const notifRef = adminDb.collection("notifications").doc(notificationId);
       const snap = await notifRef.get();
       if (snap.exists) {
         if (snap.data()?.user_id !== uid) {
-          return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+          return withCors(
+            NextResponse.json({ error: "Forbidden" }, { status: 403 })
+          );
         }
         await notifRef.update({
           deleted: true,
           read: true,
           deleted_at: nowIso,
         });
-        return NextResponse.json({ success: true, deletedCount: 1 });
+        return withCors(NextResponse.json({ success: true, deletedCount: 1 }));
       }
 
       // Fallback if document ID differs from notification_id field
@@ -113,7 +128,9 @@ export async function POST(req: Request) {
         await batch.commit();
       }
 
-      return NextResponse.json({ success: true, deletedCount: qSnap.size });
+      return withCors(
+        NextResponse.json({ success: true, deletedCount: qSnap.size })
+      );
     }
 
     let deletedNotificationsCount = 0;
@@ -157,7 +174,9 @@ export async function POST(req: Request) {
       const activityId =
         typeof body.activityId === "string" ? body.activityId.trim() : "";
       if (!activityId) {
-        return NextResponse.json({ error: "Missing activityId" }, { status: 400 });
+        return withCors(
+          NextResponse.json({ error: "Missing activityId" }, { status: 400 })
+        );
       }
 
       const userRef = adminDb.collection("users").doc(uid);
@@ -171,10 +190,12 @@ export async function POST(req: Request) {
         { merge: true }
       );
 
-      return NextResponse.json({
-        success: true,
-        dismissedCount: merged.length,
-      });
+      return withCors(
+        NextResponse.json({
+          success: true,
+          dismissedCount: merged.length,
+        })
+      );
     }
 
     // 4. Persist dismissed_activities_before & visible activityIds on user profile
@@ -206,20 +227,24 @@ export async function POST(req: Request) {
         { merge: true }
       );
 
-      return NextResponse.json({
-        success: true,
-        deletedNotificationsCount,
-        dismissedActivitiesBefore: nextBefore,
-      });
+      return withCors(
+        NextResponse.json({
+          success: true,
+          deletedNotificationsCount,
+          dismissedActivitiesBefore: nextBefore,
+        })
+      );
     }
 
-    return NextResponse.json({
-      success: true,
-      deletedNotificationsCount,
-    });
+    return withCors(
+      NextResponse.json({
+        success: true,
+        deletedNotificationsCount,
+      })
+    );
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : "Unknown error";
     console.error("Error in /api/notifications/dismiss:", error);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return withCors(NextResponse.json({ error: message }, { status: 500 }));
   }
 }
