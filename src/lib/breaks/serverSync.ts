@@ -334,6 +334,8 @@ async function lookupMangaUpdatesMetadata(
   };
 }
 
+const GEMINI_MODEL = "gemini-3.5-flash-lite";
+
 interface GeminiBreakRefinement {
   isPauseForThisWork: boolean;
   kind?: "break" | "hiatus" | "delay";
@@ -342,14 +344,27 @@ interface GeminiBreakRefinement {
   reasonDe?: string;
 }
 
-async function refineWithGemini(params: {
+export interface GeminiCheckResult {
+  ok: boolean;
+  configured: boolean;
+  model: string;
+  httpStatus: number | null;
+  sample: GeminiBreakRefinement | null;
+  error?: string;
+}
+
+async function callGeminiBreakRefiner(params: {
   apiKey: string;
   workTitle: string;
   workType: "ANIME" | "MANGA";
   articleTitle: string;
   articleDesc: string;
   pubIso: string;
-}): Promise<GeminiBreakRefinement | null> {
+}): Promise<{
+  parsed: GeminiBreakRefinement | null;
+  httpStatus: number | null;
+  error?: string;
+}> {
   const prompt = [
     `Analyze whether this anime/manga news item announces a NEW pause, hiatus, illness break, or broadcast delay for the specific ${params.workType} work "${params.workTitle}".`,
     `Ignore resumption notices ("resumes", "returns from hiatus") unless they announce a new break. Ignore unrelated spin-offs or wrong media types.`,
@@ -361,35 +376,144 @@ async function refineWithGemini(params: {
 
   try {
     const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-        params.apiKey
-      )}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": params.apiKey,
+        },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
           generationConfig: {
             responseMimeType: "application/json",
-            temperature: 0.1,
-            maxOutputTokens: 200,
+            maxOutputTokens: 512,
           },
         }),
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(8000),
       }
     );
 
-    if (!res.ok) return null;
-    const json = await res.json();
-    const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (typeof rawText !== "string" || !rawText.trim()) return null;
+    if (!res.ok) {
+      let errMessage = `HTTP ${res.status}`;
+      try {
+        const errJson = (await res.json()) as {
+          error?: { message?: unknown };
+        };
+        if (
+          typeof errJson?.error?.message === "string" &&
+          errJson.error.message.trim()
+        ) {
+          errMessage = errJson.error.message.trim().slice(0, 180);
+        }
+      } catch {
+        // ignore JSON parse error on error response
+      }
+      return { parsed: null, httpStatus: res.status, error: errMessage };
+    }
 
-    const parsed = JSON.parse(rawText.trim()) as GeminiBreakRefinement;
-    if (typeof parsed?.isPauseForThisWork !== "boolean") return null;
-    return parsed;
-  } catch {
-    return null;
+    const json = (await res.json()) as {
+      candidates?: Array<{
+        content?: {
+          parts?: Array<{ thought?: boolean; text?: unknown }>;
+        };
+      }>;
+    };
+
+    const parts = json?.candidates?.[0]?.content?.parts || [];
+    const selectedPart =
+      parts.find(
+        (p) =>
+          !p?.thought && typeof p?.text === "string" && p.text.trim().length > 0
+      ) ||
+      parts.find((p) => typeof p?.text === "string" && p.text.trim().length > 0);
+
+    const rawText =
+      typeof selectedPart?.text === "string" ? selectedPart.text.trim() : "";
+    if (!rawText) {
+      return {
+        parsed: null,
+        httpStatus: res.status,
+        error: "Empty response from Gemini",
+      };
+    }
+
+    const stripped = rawText
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/i, "")
+      .trim();
+    const parsed = JSON.parse(stripped) as GeminiBreakRefinement;
+    if (typeof parsed?.isPauseForThisWork !== "boolean") {
+      return {
+        parsed: null,
+        httpStatus: res.status,
+        error: "Invalid JSON schema from Gemini",
+      };
+    }
+    return { parsed, httpStatus: res.status };
+  } catch (err) {
+    return {
+      parsed: null,
+      httpStatus: null,
+      error:
+        err instanceof Error
+          ? err.message.slice(0, 180)
+          : "Gemini request failed",
+    };
   }
+}
+
+async function refineWithGemini(params: {
+  apiKey: string;
+  workTitle: string;
+  workType: "ANIME" | "MANGA";
+  articleTitle: string;
+  articleDesc: string;
+  pubIso: string;
+}): Promise<GeminiBreakRefinement | null> {
+  const result = await callGeminiBreakRefiner(params);
+  if (!result.parsed && result.error) {
+    console.warn(
+      `Gemini refiner (${GEMINI_MODEL}) failed:`,
+      result.httpStatus,
+      result.error
+    );
+  }
+  return result.parsed;
+}
+
+export async function checkGeminiBreakRefiner(): Promise<GeminiCheckResult> {
+  const apiKey = (process.env.GEMINI_API_KEY || "").trim();
+  if (!apiKey) {
+    return {
+      ok: false,
+      configured: false,
+      model: GEMINI_MODEL,
+      httpStatus: null,
+      sample: null,
+      error: "GEMINI_API_KEY is not configured",
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const result = await callGeminiBreakRefiner({
+    apiKey,
+    workTitle: "One Piece",
+    workType: "MANGA",
+    articleTitle: "One Piece Manga Goes on 1-Week Break in Weekly Shonen Jump",
+    articleDesc:
+      "Eiichiro Oda's One Piece manga will go on a one-week break and resume in the next issue.",
+    pubIso: nowIso,
+  });
+
+  return {
+    ok: Boolean(result.parsed),
+    configured: true,
+    model: GEMINI_MODEL,
+    httpStatus: result.httpStatus,
+    sample: result.parsed,
+    ...(result.error ? { error: result.error } : {}),
+  };
 }
 
 export async function runBreakSync(

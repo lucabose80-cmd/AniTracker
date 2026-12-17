@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { corsOptionsResponse, withCors } from "@/lib/cors";
 import { adminDb, verifyFirebaseIdToken } from "@/lib/firebase-admin";
-import { runBreakSync } from "@/lib/breaks/serverSync";
+import { checkGeminiBreakRefiner, runBreakSync } from "@/lib/breaks/serverSync";
 
 export const dynamic = "force-dynamic";
 
@@ -46,6 +46,11 @@ async function handleSyncRequest(req: Request) {
     }
 
     const url = new URL(req.url);
+    if (auth.isAdmin && url.searchParams.get("checkGemini") === "1") {
+      const result = await checkGeminiBreakRefiner();
+      return withCors(NextResponse.json(result, { status: result.ok ? 200 : 502 }));
+    }
+
     const force = auth.isAdmin && url.searchParams.get("force") === "1";
 
     const summary = await runBreakSync(adminDb, { force });
