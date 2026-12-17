@@ -18,6 +18,7 @@ import {
   Settings,
   Trash2,
   XCircle,
+  ExternalLink,
 } from "lucide-react";
 import Image from "next/image";
 import {
@@ -44,6 +45,10 @@ import {
   pauseWorkForWeeks,
   unpauseWork,
 } from "@/lib/db/pauses";
+import {
+  dismissAutoPauseGlobally,
+  openExternalSourceUrl,
+} from "@/lib/db/breaks";
 import { WorkSettingsModal } from "@/components/ui/WorkSettingsModal";
 import { useAppStore } from "@/lib/store";
 import { confirmAction, toast } from "@/lib/ui-feedback";
@@ -636,7 +641,11 @@ export function WorkDetailClient({ workId }: { workId: string }) {
     setIsSaving(true);
     try {
       if (isWorkPaused) {
-        await unpauseWork(id);
+        if (pauseRecord?.auto && pauseRecord?.event_key) {
+          await dismissAutoPauseGlobally(id, pauseRecord.event_key);
+        } else {
+          await unpauseWork(id);
+        }
         setPauseRecord(null);
         setIsWorkPaused(false);
         setPausedUntilIso("");
@@ -843,17 +852,36 @@ export function WorkDetailClient({ workId }: { workId: string }) {
         )}
 
         {/* GLOBAL PAUSE / HIATUS BANNER */}
-        {isWorkPaused && (
+        {isWorkPaused ? (
           <div className="mt-4 rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3.5 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-col">
+            <div className="flex flex-col min-w-0 flex-1">
               <span className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
                 Global auf Pause / Hiatus (
                 {formatPauseStatusLabel(pausedUntilIso)})
               </span>
-              <span className="text-[11px] text-amber-200/80 mt-0.5">
-                Gilt für alle Nutzer in AniPulse. Jeder Nutzer kann die Pause
-                hier für alle beenden, sobald es weitergeht.
-              </span>
+              {pauseRecord?.reason && (
+                <span className="text-xs text-amber-100 font-medium mt-1">
+                  {pauseRecord.reason}
+                </span>
+              )}
+              <div className="flex flex-wrap items-center gap-2 mt-1">
+                <span className="text-[11px] text-amber-200/80">
+                  Gilt für alle Nutzer in AniPulse. Jeder Nutzer kann die Pause
+                  hier für alle beenden, sobald es weitergeht.
+                </span>
+                {pauseRecord?.source_url && (
+                  <button
+                    type="button"
+                    onClick={() => openExternalSourceUrl(pauseRecord.source_url)}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-200 hover:text-white underline underline-offset-2"
+                  >
+                    <ExternalLink size={11} />
+                    {pauseRecord.source_label
+                      ? `Quelle: ${pauseRecord.source_label}`
+                      : "Quelle ansehen"}
+                  </button>
+                )}
+              </div>
             </div>
             <button
               type="button"
@@ -864,7 +892,17 @@ export function WorkDetailClient({ workId }: { workId: string }) {
               Pause für alle aufheben
             </button>
           </div>
-        )}
+        ) : work?.status === "HIATUS" ? (
+          <div className="mt-4 rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3.5 flex flex-col gap-0.5">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
+              AniList Status: Hiatus / Pausiert
+            </span>
+            <span className="text-[11px] text-amber-200/80">
+              Dieses Werk befindet sich laut AniList aktuell auf unbestimmte
+              Zeit in Pause.
+            </span>
+          </div>
+        ) : null}
 
         {/* Safe Description (no dangerouslySetInnerHTML) */}
         {safeDescription && (

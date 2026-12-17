@@ -48,6 +48,9 @@ interface AppState {
   setPendingOfflineCount: (count: number) => void;
   isSyncingOffline: boolean;
   setIsSyncingOffline: (syncing: boolean) => void;
+
+  isUpdateModalOpen: boolean;
+  setIsUpdateModalOpen: (open: boolean) => void;
 }
 
 const idbStorage = {
@@ -122,6 +125,10 @@ export const useAppStore = create<AppState>()(
       isSyncingOffline: false,
       setIsSyncingOffline: (syncing) =>
         setState({ isSyncingOffline: syncing }),
+
+      isUpdateModalOpen: false,
+      setIsUpdateModalOpen: (open) =>
+        setState({ isUpdateModalOpen: open }),
     }),
     {
       name: "anitracker-store",

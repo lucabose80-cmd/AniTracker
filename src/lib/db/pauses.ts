@@ -2,11 +2,20 @@ import { db } from '@/lib/firebase';
 import { doc, setDoc, getDocs, collection, deleteDoc } from 'firebase/firestore';
 import { assertNativeOnlineWrite, withNativeOfflineRead } from '@/lib/nativeOffline';
 
+import type { PauseSource } from '@/lib/breaks/types';
+
 export interface WorkPauseRecord {
   work_id: string;
   paused: boolean;
   paused_until: string; // ISO string, or '9999-12-31T23:59:59.999Z' for indefinite hiatus
   paused_by: string;
+  reason?: string;
+  source?: PauseSource | string;
+  source_label?: string;
+  source_url?: string;
+  auto?: boolean;
+  event_key?: string;
+  detected_at?: string;
 }
 
 export const INDEFINITE_PAUSE_UNTIL = '9999-12-31T23:59:59.999Z';
@@ -36,6 +45,8 @@ export async function pauseWorkUntil(
     paused: true,
     paused_until: pausedUntilIso,
     paused_by: userId,
+    source: 'manual',
+    auto: false,
   });
 }
 
@@ -80,6 +91,13 @@ export async function getPausedWorksMap(): Promise<Record<string, WorkPauseRecor
             paused: true,
             paused_until: data.paused_until,
             paused_by: data.paused_by || '',
+            ...(typeof data.reason === 'string' && data.reason ? { reason: data.reason } : {}),
+            ...(typeof data.source === 'string' && data.source ? { source: data.source } : {}),
+            ...(typeof data.source_label === 'string' && data.source_label ? { source_label: data.source_label } : {}),
+            ...(typeof data.source_url === 'string' && data.source_url ? { source_url: data.source_url } : {}),
+            ...(data.auto === true ? { auto: true } : {}),
+            ...(typeof data.event_key === 'string' && data.event_key ? { event_key: data.event_key } : {}),
+            ...(typeof data.detected_at === 'string' && data.detected_at ? { detected_at: data.detected_at } : {}),
           };
         }
       });

@@ -323,11 +323,13 @@ export async function GET(req: Request) {
         ? await fetchAniListMediaBatch(overrideWorkNumericIds)
         : {};
 
-    // Filter AniList schedules for paused, cancelled, or out-of-range episodes
+    // Filter AniList schedules for paused, cancelled, hiatus, or out-of-range episodes
     schedules = schedules.filter((s) => {
       const wid = String(s.mediaId);
       if (pausedWorkIds.has(wid)) return false;
-      if (s.media?.status === "CANCELLED") return false;
+      if (s.media?.status === "CANCELLED" || s.media?.status === "HIATUS") {
+        return false;
+      }
       const effectiveMax = resolveEffectiveMax(overridesByWorkId[wid], s.media);
       if (effectiveMax !== null && Number(s.episode) > effectiveMax) return false;
       return true;
@@ -1023,12 +1025,21 @@ export async function GET(req: Request) {
       console.error("Wishlist check error:", wishlistErr);
     }
 
+    let breakSync: unknown = null;
+    try {
+      const { runBreakSyncIfDue } = await import("@/lib/breaks/serverSync");
+      breakSync = await runBreakSyncIfDue(adminDb);
+    } catch (breakErr) {
+      console.error("Break sync error:", breakErr);
+    }
+
     return NextResponse.json({
       success: true,
       healedOverrides,
       notificationsSent,
       wishlistMoved,
       wishlistNotificationsSent,
+      breakSync,
     });
   } catch (error: unknown) {
     console.error("Cron Error:", error);

@@ -65,6 +65,12 @@ export interface AniListMedia {
   startDate?: AniListDate | null;
   endDate?: AniListDate | null;
   nextAiringEpisode?: AniListNextAiringEpisode | null;
+  idMal?: number | null;
+  synonyms?: string[];
+  externalLinks?: Array<{
+    site?: string | null;
+    url?: string | null;
+  }>;
   tags?: AniListTag[];
   relations?: {
     edges?: AniListRelationEdge[];

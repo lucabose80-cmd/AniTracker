@@ -305,6 +305,13 @@ export function NativeAppManager() {
     };
   }, [activeUpdateType]);
 
+  useEffect(() => {
+    useAppStore.getState().setIsUpdateModalOpen(activeUpdateType !== null);
+    return () => {
+      useAppStore.getState().setIsUpdateModalOpen(false);
+    };
+  }, [activeUpdateType]);
+
   const handleDismissApkUpdate = () => {
     apkUpdateDismissedInSession = true;
     cachedSessionApkUpdate = null;

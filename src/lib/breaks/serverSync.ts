@@ -1,0 +1,1070 @@
+import crypto from "node:crypto";
+import type { Firestore } from "firebase-admin/firestore";
+import type {
+  BreakDismissalEntry,
+  BreakDismissalsDoc,
+  BreakResolvedRecord,
+  BreakSuggestionItem,
+  BreakSuggestionsDoc,
+  BreakSyncSummary,
+  ExternalLinkItem,
+  PauseSource,
+  WorkBreakMetadata,
+} from "./types";
+import {
+  getActiveMagazineBreak,
+  resolveMagazineFromPublicationName,
+} from "./magazines";
+import {
+  detectMangaPlusBreak,
+  extractBreakSignalFromArticle,
+  extractMangaPlusTitleId,
+  matchArticleToWork,
+  normalizeTitleForMatch,
+  parseRssItems,
+} from "./parsers";
+
+const INDEFINITE_PAUSE_UNTIL = "9999-12-31T23:59:59.999Z";
+const DEFAULT_MIN_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const MU_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const MAX_MU_LOOKUPS_PER_RUN = 12;
+const MAX_MP_LOOKUPS_PER_RUN = 20;
+const MAX_GEMINI_CALLS_PER_RUN = 5;
+const NEWS_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
+const SUGGESTION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const RESOLVED_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
+
+interface ActiveAniListMedia {
+  id: number;
+  type?: "ANIME" | "MANGA";
+  status?: string;
+  episodes?: number | null;
+  chapters?: number | null;
+  title?: {
+    romaji?: string | null;
+    english?: string | null;
+    native?: string | null;
+  };
+  synonyms?: string[] | null;
+  coverImage?: {
+    large?: string | null;
+    medium?: string | null;
+  } | null;
+  nextAiringEpisode?: {
+    episode: number;
+    airingAt: number;
+  } | null;
+  airingSchedule?: {
+    nodes?: Array<{
+      episode?: number | null;
+      airingAt?: number | null;
+    }> | null;
+  } | null;
+  externalLinks?: ExternalLinkItem[] | null;
+}
+
+interface StoredWorkPause {
+  work_id?: string;
+  paused?: boolean;
+  paused_until?: string;
+  paused_by?: string;
+  reason?: string;
+  source?: PauseSource | string;
+  source_label?: string;
+  source_url?: string;
+  auto?: boolean;
+  event_key?: string;
+  detected_at?: string;
+}
+
+const GET_ACTIVE_MEDIA_BATCH = `
+  query($ids: [Int]) {
+    Page(page: 1, perPage: 50) {
+      media(id_in: $ids) {
+        id
+        type
+        status
+        episodes
+        chapters
+        title {
+          romaji
+          english
+          native
+        }
+        synonyms
+        coverImage {
+          large
+          medium
+        }
+        nextAiringEpisode {
+          episode
+          airingAt
+        }
+        airingSchedule(notYetAired: true, perPage: 3) {
+          nodes {
+            episode
+            airingAt
+          }
+        }
+        externalLinks {
+          site
+          url
+        }
+      }
+    }
+  }
+`;
+
+function stripUndefinedFields<T extends object>(obj: T): T {
+  const clean: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(obj as Record<string, unknown>)) {
+    if (val !== undefined) {
+      clean[key] = val;
+    }
+  }
+  return clean as T;
+}
+
+function getPreferredTitle(media: ActiveAniListMedia): string {
+  return (
+    media.title?.english ||
+    media.title?.romaji ||
+    media.title?.native ||
+    `Werk #${media.id}`
+  );
+}
+
+function collectCandidateTitles(media: ActiveAniListMedia): string[] {
+  const raw = [
+    media.title?.english,
+    media.title?.romaji,
+    ...(Array.isArray(media.synonyms) ? media.synonyms : []),
+  ];
+  const dedup = new Set<string>();
+  for (const entry of raw) {
+    if (typeof entry === "string" && entry.trim()) {
+      dedup.add(entry.trim());
+    }
+  }
+  return [...dedup];
+}
+
+function formatDayMonthDe(date: Date): string {
+  return date.toLocaleDateString("de-DE", {
+    day: "2-digit",
+    month: "2-digit",
+    timeZone: "UTC",
+  });
+}
+
+function buildDismissLookupKey(workId: string, eventKey: string): string {
+  return `${workId}::${eventKey}`;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchAniListMediaForSync(
+  ids: number[]
+): Promise<Record<string, ActiveAniListMedia>> {
+  const result: Record<string, ActiveAniListMedia> = {};
+  const uniqueIds = [...new Set(ids.filter((id) => Number.isInteger(id) && id > 0))];
+
+  for (let i = 0; i < uniqueIds.length; i += 50) {
+    const chunk = uniqueIds.slice(i, i + 50);
+    try {
+      const res = await fetch("https://graphql.anilist.co", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          query: GET_ACTIVE_MEDIA_BATCH,
+          variables: { ids: chunk },
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) {
+        console.warn("BreakSync AniList batch status:", res.status);
+        continue;
+      }
+      const json = await res.json();
+      const mediaList = (json?.data?.Page?.media || []) as ActiveAniListMedia[];
+      for (const m of mediaList) {
+        if (m?.id) {
+          result[String(m.id)] = m;
+        }
+      }
+    } catch (err) {
+      console.warn("BreakSync AniList batch error:", err);
+    }
+  }
+  return result;
+}
+
+interface MuSearchRecord {
+  series_id?: number;
+  title?: string;
+  year?: string;
+  type?: string;
+}
+
+interface MuPublicationEntry {
+  publication_name?: string;
+  publisher_name?: string;
+}
+
+interface MuSeriesDetail {
+  series_id?: number;
+  title?: string;
+  url?: string;
+  status?: string;
+  publications?: MuPublicationEntry[];
+}
+
+async function lookupMangaUpdatesMetadata(
+  media: ActiveAniListMedia
+): Promise<WorkBreakMetadata | null> {
+  const searchTitle = (media.title?.romaji || media.title?.english || "").trim();
+  if (!searchTitle) return null;
+
+  const candidateNorms = new Set(
+    collectCandidateTitles(media)
+      .map((t) => normalizeTitleForMatch(t))
+      .filter((t) => t.length >= 2)
+  );
+  if (media.title?.native) {
+    candidateNorms.add(media.title.native.trim().toLowerCase());
+  }
+
+  const searchRes = await fetch("https://api.mangaupdates.com/v1/series/search", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      search: searchTitle,
+      perpage: 5,
+      stype: "title",
+    }),
+    signal: AbortSignal.timeout(6000),
+  });
+
+  if (!searchRes.ok) {
+    return null;
+  }
+
+  const searchJson = (await searchRes.json()) as {
+    results?: Array<{ record?: MuSearchRecord }>;
+  };
+  const candidates = (searchJson?.results || [])
+    .map((r) => r?.record)
+    .filter((rec): rec is MuSearchRecord => Boolean(rec?.series_id));
+
+  if (candidates.length === 0) {
+    return {
+      work_id: String(media.id),
+      magazine_raw: null,
+      magazine_id: null,
+      mu_series_id: null,
+      mu_url: null,
+      mu_status: null,
+      updated_at: new Date().toISOString(),
+    };
+  }
+
+  let best = candidates[0];
+  let bestScore = -1;
+  for (const cand of candidates) {
+    let score = 0;
+    const normCand = normalizeTitleForMatch(cand.title || "");
+    if (normCand && candidateNorms.has(normCand)) score += 10;
+    if (cand.type && cand.type.toLowerCase() === "manga") score += 4;
+    if (cand.type && cand.type.toLowerCase() === "novel") score -= 8;
+    if (score > bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+
+  if (!best?.series_id) return null;
+
+  const detailRes = await fetch(
+    `https://api.mangaupdates.com/v1/series/${best.series_id}`,
+    {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(6000),
+    }
+  );
+
+  if (!detailRes.ok) {
+    return null;
+  }
+
+  const detail = (await detailRes.json()) as MuSeriesDetail;
+  const pubs = Array.isArray(detail.publications) ? detail.publications : [];
+
+  let resolvedMagId: string | null = null;
+  let magazineRaw: string | null = pubs[0]?.publication_name?.trim() || null;
+
+  for (const pub of pubs) {
+    const pubName = pub?.publication_name?.trim();
+    if (!pubName) continue;
+    const resolved = resolveMagazineFromPublicationName(pubName);
+    if (resolved) {
+      resolvedMagId = resolved.id;
+      magazineRaw = pubName;
+      break;
+    }
+  }
+
+  return {
+    work_id: String(media.id),
+    magazine_raw: magazineRaw,
+    magazine_id: resolvedMagId,
+    mu_series_id: detail.series_id ?? best.series_id,
+    mu_url:
+      detail.url ||
+      `https://www.mangaupdates.com/series.html?id=${best.series_id}`,
+    mu_status: typeof detail.status === "string" ? detail.status.trim() : null,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+interface GeminiBreakRefinement {
+  isPauseForThisWork: boolean;
+  kind?: "break" | "hiatus" | "delay";
+  returnDateIso?: string | null;
+  indefinite?: boolean;
+  reasonDe?: string;
+}
+
+async function refineWithGemini(params: {
+  apiKey: string;
+  workTitle: string;
+  workType: "ANIME" | "MANGA";
+  articleTitle: string;
+  articleDesc: string;
+  pubIso: string;
+}): Promise<GeminiBreakRefinement | null> {
+  const prompt = [
+    `Analyze whether this anime/manga news item announces a NEW pause, hiatus, illness break, or broadcast delay for the specific ${params.workType} work "${params.workTitle}".`,
+    `Ignore resumption notices ("resumes", "returns from hiatus") unless they announce a new break. Ignore unrelated spin-offs or wrong media types.`,
+    `Article date: ${params.pubIso}`,
+    `Title: ${params.articleTitle}`,
+    `Excerpt: ${params.articleDesc.slice(0, 400)}`,
+    `Respond ONLY with compact JSON: {"isPauseForThisWork": boolean, "kind": "break"|"hiatus"|"delay", "returnDateIso": "YYYY-MM-DD" or null, "indefinite": boolean, "reasonDe": "short German summary max 90 chars"}`,
+  ].join("\n");
+
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
+        params.apiKey
+      )}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            responseMimeType: "application/json",
+            temperature: 0.1,
+            maxOutputTokens: 200,
+          },
+        }),
+        signal: AbortSignal.timeout(6000),
+      }
+    );
+
+    if (!res.ok) return null;
+    const json = await res.json();
+    const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (typeof rawText !== "string" || !rawText.trim()) return null;
+
+    const parsed = JSON.parse(rawText.trim()) as GeminiBreakRefinement;
+    if (typeof parsed?.isPauseForThisWork !== "boolean") return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function runBreakSync(
+  adminDb: Firestore,
+  options?: { force?: boolean; minIntervalMs?: number }
+): Promise<BreakSyncSummary> {
+  const startedMs = Date.now();
+  const nowIso = new Date(startedMs).toISOString();
+  const nowSec = Math.floor(startedMs / 1000);
+  const minIntervalMs = options?.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS;
+
+  const syncStateRef = adminDb.collection("app_config").doc("break_sync_state");
+  const baseSummary: BreakSyncSummary = {
+    activeWorksCount: 0,
+    autoPausedApplied: 0,
+    autoPausedCleared: 0,
+    suggestionsAdded: 0,
+    suggestionsTotal: 0,
+    muLookups: 0,
+    mangaPlusChecked: 0,
+    newsItemsScanned: 0,
+    geminiUsed: 0,
+    durationMs: 0,
+    syncedAt: nowIso,
+  };
+
+  try {
+    const stateSnap = await syncStateRef.get();
+    const stateData = stateSnap.exists ? stateSnap.data() || {} : {};
+    if (!options?.force) {
+      const runningUntil = Number(stateData.running_until) || 0;
+      if (runningUntil > startedMs) {
+        return {
+          ...baseSummary,
+          skipped: true,
+          reason: "sync_in_progress",
+          durationMs: Date.now() - startedMs,
+        };
+      }
+      const lastRunMs =
+        typeof stateData.last_run_at === "string"
+          ? Date.parse(stateData.last_run_at)
+          : Number(stateData.last_run_ms) || 0;
+      if (Number.isFinite(lastRunMs) && lastRunMs > 0 && startedMs - lastRunMs < minIntervalMs) {
+        return {
+          ...baseSummary,
+          skipped: true,
+          reason: "cooldown",
+          durationMs: Date.now() - startedMs,
+        };
+      }
+    }
+
+    await syncStateRef.set(
+      {
+        running_until: startedMs + 90_000,
+        last_attempt_at: nowIso,
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn("BreakSync lock check error:", err);
+  }
+
+  let acquiredLock = true;
+  try {
+    // 1. Collect ONLY works with >= 1 active follower (CURRENT or REPEATING)
+    const activeWorksSnap = await adminDb
+      .collection("user_works")
+      .where("status", "in", ["CURRENT", "REPEATING"])
+      .get();
+
+    const activeWorkIds = new Set<number>();
+    for (const docSnap of activeWorksSnap.docs) {
+      const d = docSnap.data();
+      let rawId = typeof d?.work_id === "string" ? d.work_id : "";
+      if (!rawId && docSnap.id.includes("_")) {
+        rawId = docSnap.id.slice(docSnap.id.indexOf("_") + 1);
+      }
+      const numId = Number.parseInt(rawId, 10);
+      if (Number.isInteger(numId) && numId > 0) {
+        activeWorkIds.add(numId);
+      }
+    }
+
+    const activeIdList = [...activeWorkIds];
+    baseSummary.activeWorksCount = activeIdList.length;
+
+    if (activeIdList.length === 0) {
+      baseSummary.durationMs = Date.now() - startedMs;
+      await syncStateRef.set(
+        {
+          running_until: 0,
+          last_run_at: nowIso,
+          last_run_ms: startedMs,
+          last_summary: baseSummary,
+        },
+        { merge: true }
+      );
+      acquiredLock = false;
+      return baseSummary;
+    }
+
+    // 2. Load AniList media metadata + Firestore state in parallel
+    const suggestionsRef = adminDb
+      .collection("app_config")
+      .doc("break_suggestions");
+    const dismissalsRef = adminDb
+      .collection("app_config")
+      .doc("break_dismissals");
+
+    const [mediaMap, pausesSnap, suggestionsSnap, dismissalsSnap, metaSnap] =
+      await Promise.all([
+        fetchAniListMediaForSync(activeIdList),
+        adminDb.collection("work_pauses").get(),
+        suggestionsRef.get(),
+        dismissalsRef.get(),
+        adminDb.collection("work_metadata").get(),
+      ]);
+
+    const existingPauses: Record<string, StoredWorkPause> = {};
+    for (const pDoc of pausesSnap.docs) {
+      existingPauses[pDoc.id] = (pDoc.data() || {}) as StoredWorkPause;
+    }
+
+    const rawSuggestionsDoc = suggestionsSnap.exists
+      ? (suggestionsSnap.data() as BreakSuggestionsDoc)
+      : { items: [], resolved_ids: {}, updated_at: nowIso };
+    const existingItems: BreakSuggestionItem[] = Array.isArray(
+      rawSuggestionsDoc.items
+    )
+      ? rawSuggestionsDoc.items
+      : [];
+    const resolvedIds: Record<string, BreakResolvedRecord> = {
+      ...(rawSuggestionsDoc.resolved_ids || {}),
+    };
+
+    const rawDismissalsDoc = dismissalsSnap.exists
+      ? (dismissalsSnap.data() as BreakDismissalsDoc)
+      : { keys: {}, updated_at: nowIso };
+    const dismissalKeys: Record<string, BreakDismissalEntry> = {
+      ...(rawDismissalsDoc.keys || {}),
+    };
+
+    const metadataByWork: Record<string, WorkBreakMetadata> = {};
+    for (const mDoc of metaSnap.docs) {
+      metadataByWork[mDoc.id] = mDoc.data() as WorkBreakMetadata;
+    }
+
+    const canAutoApplyPause = (
+      workId: string,
+      eventKey: string,
+      nextSource: PauseSource
+    ): boolean => {
+      if (
+        dismissalKeys[buildDismissLookupKey(workId, eventKey)] ||
+        dismissalKeys[eventKey]
+      ) {
+        return false;
+      }
+
+      const existing = existingPauses[workId];
+      if (
+        existing?.paused &&
+        typeof existing.paused_until === "string" &&
+        existing.paused_until > nowIso
+      ) {
+        const existingSource = existing.source || "manual";
+        if (
+          existingSource === "manual" ||
+          existingSource === "community_confirmed"
+        ) {
+          return false;
+        }
+        // Preserve indefinite AniList Hiatus over shorter periodic breaks
+        if (
+          existingSource === "auto_anilist_hiatus" &&
+          nextSource !== "auto_anilist_hiatus"
+        ) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const upsertAutoPause = async (payload: {
+      workId: string;
+      pausedUntilIso: string;
+      pausedBy: string;
+      reason: string;
+      source: PauseSource;
+      sourceLabel: string;
+      sourceUrl: string;
+      eventKey: string;
+    }) => {
+      const existing = existingPauses[payload.workId];
+      if (
+        existing?.paused &&
+        existing.paused_until === payload.pausedUntilIso &&
+        existing.event_key === payload.eventKey &&
+        existing.source === payload.source
+      ) {
+        return;
+      }
+      const record: StoredWorkPause = stripUndefinedFields({
+        work_id: payload.workId,
+        paused: true,
+        paused_until: payload.pausedUntilIso,
+        paused_by: payload.pausedBy,
+        reason: payload.reason,
+        source: payload.source,
+        source_label: payload.sourceLabel,
+        source_url: payload.sourceUrl,
+        auto: true,
+        event_key: payload.eventKey,
+        detected_at: nowIso,
+      });
+      await adminDb.collection("work_pauses").doc(payload.workId).set(record);
+      existingPauses[payload.workId] = record;
+      baseSummary.autoPausedApplied++;
+    };
+
+    // Pass 1: AniList HIATUS + Anime >10d airing gap
+    for (const media of Object.values(mediaMap)) {
+      const workId = String(media.id);
+      const anilistUrl = `https://anilist.co/${
+        media.type === "MANGA" ? "manga" : "anime"
+      }/${media.id}`;
+
+      if (media.status === "HIATUS") {
+        if (canAutoApplyPause(workId, "anilist-hiatus", "auto_anilist_hiatus")) {
+          await upsertAutoPause({
+            workId,
+            pausedUntilIso: INDEFINITE_PAUSE_UNTIL,
+            pausedBy: "system:anilist",
+            reason: "AniList Status: Hiatus (unbestimmte Pause)",
+            source: "auto_anilist_hiatus",
+            sourceLabel: "AniList",
+            sourceUrl: anilistUrl,
+            eventKey: "anilist-hiatus",
+          });
+        }
+        continue;
+      }
+
+      if (
+        existingPauses[workId]?.source === "auto_anilist_hiatus" &&
+        media.status === "RELEASING"
+      ) {
+        await adminDb.collection("work_pauses").doc(workId).delete().catch(() => {});
+        delete existingPauses[workId];
+        baseSummary.autoPausedCleared++;
+      }
+
+      if (media.type === "ANIME" && media.status === "RELEASING") {
+        const nextEp =
+          media.nextAiringEpisode ||
+          (media.airingSchedule?.nodes || []).find(
+            (n) => typeof n?.airingAt === "number" && n.airingAt > nowSec
+          ) ||
+          null;
+        if (
+          nextEp &&
+          typeof nextEp.airingAt === "number" &&
+          typeof nextEp.episode === "number"
+        ) {
+          const diffDays = (nextEp.airingAt - nowSec) / 86400;
+          if (diffDays > 10 && diffDays <= 60) {
+            const airDate = new Date(nextEp.airingAt * 1000);
+            const dateKey = airDate.toISOString().slice(0, 10);
+            const eventKey = `anilist-ep-${nextEp.episode}-${dateKey}`;
+            const pausedUntilIso = new Date(
+              (nextEp.airingAt - 86400) * 1000
+            ).toISOString();
+            if (canAutoApplyPause(workId, eventKey, "auto_anilist_schedule")) {
+              await upsertAutoPause({
+                workId,
+                pausedUntilIso,
+                pausedBy: "system:anilist",
+                reason: `Sende-Pause · Folge ${nextEp.episode} am ${formatDayMonthDe(
+                  airDate
+                )}`,
+                source: "auto_anilist_schedule",
+                sourceLabel: "AniList Sendeplan",
+                sourceUrl: anilistUrl,
+                eventKey,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    // Track pending suggestion map by id and (work_id + source) deduplication
+    const suggestionsMap = new Map<string, BreakSuggestionItem>();
+    for (const item of existingItems) {
+      if (!item?.id || !item?.work_id) continue;
+      if (item.status !== "pending") continue;
+      if (resolvedIds[item.id]) continue;
+      const detectedMs = Date.parse(item.detected_at);
+      if (Number.isFinite(detectedMs) && startedMs - detectedMs > SUGGESTION_MAX_AGE_MS) {
+        continue;
+      }
+      if (
+        typeof item.suggested_paused_until === "string" &&
+        item.suggested_paused_until <= nowIso
+      ) {
+        continue;
+      }
+      suggestionsMap.set(item.id, item);
+    }
+
+    const addPendingSuggestion = (candidate: BreakSuggestionItem) => {
+      if (resolvedIds[candidate.id]) return;
+      if (suggestionsMap.has(candidate.id)) return;
+      // Avoid duplicate pending suggestions for same work + identical source_url
+      for (const existing of suggestionsMap.values()) {
+        if (
+          existing.work_id === candidate.work_id &&
+          existing.source_url === candidate.source_url
+        ) {
+          return;
+        }
+      }
+      suggestionsMap.set(candidate.id, stripUndefinedFields(candidate));
+      baseSummary.suggestionsAdded++;
+    };
+
+    // Pass 2: MangaUpdates API v1 + Weekly Magazine Holiday Calendar
+    try {
+      let muLookups = 0;
+      const activeManga = Object.values(mediaMap).filter(
+        (m) => m.type === "MANGA" && m.status !== "FINISHED" && m.status !== "CANCELLED"
+      );
+
+      for (const media of activeManga) {
+        const workId = String(media.id);
+        let meta = metadataByWork[workId];
+        const metaAgeMs = meta?.updated_at
+          ? startedMs - Date.parse(meta.updated_at)
+          : Infinity;
+
+        if ((!meta || !Number.isFinite(metaAgeMs) || metaAgeMs > MU_CACHE_TTL_MS) && muLookups < MAX_MU_LOOKUPS_PER_RUN) {
+          muLookups++;
+          baseSummary.muLookups++;
+          try {
+            const fetched = await lookupMangaUpdatesMetadata(media);
+            if (fetched) {
+              const cleanMeta = stripUndefinedFields(fetched);
+              await adminDb
+                .collection("work_metadata")
+                .doc(workId)
+                .set(cleanMeta);
+              metadataByWork[workId] = cleanMeta;
+              meta = cleanMeta;
+            }
+          } catch (muErr) {
+            console.warn(`MangaUpdates lookup failed for ${workId}:`, muErr);
+          }
+          if (muLookups < MAX_MU_LOOKUPS_PER_RUN) {
+            await sleep(650);
+          }
+        }
+
+        if (meta?.magazine_id && media.status === "RELEASING") {
+          const activeBreak = getActiveMagazineBreak(meta.magazine_id, new Date(startedMs));
+          if (
+            activeBreak &&
+            canAutoApplyPause(workId, activeBreak.eventKey, "auto_magazine")
+          ) {
+            await upsertAutoPause({
+              workId,
+              pausedUntilIso: activeBreak.pausedUntilIso,
+              pausedBy: "system:magazine",
+              reason: activeBreak.reason,
+              source: "auto_magazine",
+              sourceLabel: activeBreak.sourceLabel,
+              sourceUrl: activeBreak.sourceUrl,
+              eventKey: activeBreak.eventKey,
+            });
+          }
+        }
+
+        if (
+          meta?.mu_status &&
+          /hiatus/i.test(meta.mu_status) &&
+          media.status !== "HIATUS" &&
+          !(existingPauses[workId]?.paused && (existingPauses[workId]?.paused_until || "") > nowIso)
+        ) {
+          addPendingSuggestion({
+            id: `mu-hiatus-${workId}`,
+            work_id: workId,
+            work_title: getPreferredTitle(media),
+            work_type: "MANGA",
+            cover_image:
+              media.coverImage?.large || media.coverImage?.medium || undefined,
+            kind: "hiatus",
+            suggested_paused_until: INDEFINITE_PAUSE_UNTIL,
+            reason: `MangaUpdates meldet Hiatus (${meta.mu_status.slice(0, 60)})`,
+            source: "mangaupdates_status",
+            source_label: "MangaUpdates",
+            source_url:
+              meta.mu_url || "https://www.mangaupdates.com/",
+            detected_at: nowIso,
+            confidence: "high",
+            status: "pending",
+          });
+        }
+      }
+    } catch (err) {
+      console.warn("BreakSync Pass 2 (MangaUpdates/Magazine) error:", err);
+    }
+
+    // Pass 3: MANGA Plus exact next chapter check (Shueisha)
+    try {
+      let mpCount = 0;
+      for (const media of Object.values(mediaMap)) {
+        if (media.type !== "MANGA" || media.status !== "RELEASING") continue;
+        if (mpCount >= MAX_MP_LOOKUPS_PER_RUN) break;
+
+        const titleId = extractMangaPlusTitleId(media.externalLinks);
+        if (!titleId) continue;
+
+        mpCount++;
+        baseSummary.mangaPlusChecked++;
+        try {
+          const res = await fetch(
+            `https://jumpg-webapi.tokyo-cdn.com/api/title_detailV3?title_id=${encodeURIComponent(
+              titleId
+            )}&format=json`,
+            {
+              headers: {
+                Accept: "application/json",
+                "User-Agent": "AniPulse/2.0",
+              },
+              signal: AbortSignal.timeout(5000),
+            }
+          );
+          if (!res.ok) continue;
+          const contentType = res.headers.get("content-type") || "";
+          if (!contentType.includes("json")) continue;
+
+          const detailJson = await res.json();
+          const detected = detectMangaPlusBreak(detailJson, startedMs);
+          const workId = String(media.id);
+          if (
+            detected &&
+            canAutoApplyPause(workId, detected.eventKey, "auto_mangaplus")
+          ) {
+            await upsertAutoPause({
+              workId,
+              pausedUntilIso: detected.pausedUntilIso,
+              pausedBy: "system:mangaplus",
+              reason: detected.reason,
+              source: "auto_mangaplus",
+              sourceLabel: "MANGA Plus",
+              sourceUrl: `https://mangaplus.shueisha.co.jp/titles/${titleId}`,
+              eventKey: detected.eventKey,
+            });
+          }
+        } catch (mpErr) {
+          console.warn(`MANGA Plus check failed for ${media.id}:`, mpErr);
+        }
+      }
+    } catch (err) {
+      console.warn("BreakSync Pass 3 (MANGA Plus) error:", err);
+    }
+
+    // Pass 4: News Scanner (ANN RSS + Comic Natalie RSS + optional GEMINI_API_KEY)
+    try {
+      const feedDefs: Array<{
+        url: string;
+        lang: "en" | "ja";
+        source: "ann_rss" | "comic_natalie_rss";
+        sourceLabel: string;
+      }> = [
+        {
+          url: "https://www.animenewsnetwork.com/all/rss.xml",
+          lang: "en",
+          source: "ann_rss",
+          sourceLabel: "Anime News Network",
+        },
+        {
+          url: "https://natalie.mu/comic/feed/news",
+          lang: "ja",
+          source: "comic_natalie_rss",
+          sourceLabel: "Comic Natalie",
+        },
+      ];
+
+      const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
+      let geminiUsed = 0;
+
+      const workMatchDescriptors = Object.values(mediaMap).map((m) => ({
+        media: m,
+        matcher: {
+          id: String(m.id),
+          type: (m.type === "MANGA" ? "MANGA" : "ANIME") as "ANIME" | "MANGA",
+          titles: collectCandidateTitles(m),
+          nativeTitle: m.title?.native || null,
+        },
+      }));
+
+      for (const feed of feedDefs) {
+        try {
+          const res = await fetch(feed.url, {
+            headers: {
+              Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml",
+              "User-Agent": "AniPulse/2.0",
+            },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!res.ok) continue;
+          const xml = await res.text();
+          const items = parseRssItems(xml);
+
+          for (const item of items) {
+            if (
+              item.pubDateMs !== null &&
+              startedMs - item.pubDateMs > NEWS_MAX_AGE_MS
+            ) {
+              continue;
+            }
+            baseSummary.newsItemsScanned++;
+
+            const signal = extractBreakSignalFromArticle(item, feed.lang);
+            if (!signal) continue;
+
+            for (const { media, matcher } of workMatchDescriptors) {
+              if (!matchArticleToWork(item.title, matcher)) continue;
+
+              const workId = String(media.id);
+              const guidHash = crypto
+                .createHash("sha1")
+                .update(`${feed.source}:${workId}:${item.guid || item.link || item.title}`)
+                .digest("hex")
+                .slice(0, 12);
+              const suggestionId = `${feed.source}-${workId}-${guidHash}`;
+
+              if (resolvedIds[suggestionId] || suggestionsMap.has(suggestionId)) {
+                continue;
+              }
+
+              // Skip if exact same work already has an active pause from same day/manual
+              let finalKind = signal.kind;
+              let finalReason = signal.reasonDe;
+              let finalUntil = signal.suggestedPausedUntil;
+
+              if (geminiKey && geminiUsed < MAX_GEMINI_CALLS_PER_RUN) {
+                geminiUsed++;
+                baseSummary.geminiUsed++;
+                const refined = await refineWithGemini({
+                  apiKey: geminiKey,
+                  workTitle: getPreferredTitle(media),
+                  workType: matcher.type,
+                  articleTitle: item.title,
+                  articleDesc: item.description,
+                  pubIso: item.pubDateMs
+                    ? new Date(item.pubDateMs).toISOString()
+                    : nowIso,
+                });
+                if (refined) {
+                  if (!refined.isPauseForThisWork) {
+                    continue;
+                  }
+                  if (
+                    refined.kind === "break" ||
+                    refined.kind === "hiatus" ||
+                    refined.kind === "delay"
+                  ) {
+                    finalKind = refined.kind;
+                  }
+                  if (
+                    typeof refined.reasonDe === "string" &&
+                    refined.reasonDe.trim().length >= 6
+                  ) {
+                    finalReason = refined.reasonDe.trim().slice(0, 110);
+                  }
+                  if (refined.indefinite) {
+                    finalUntil = INDEFINITE_PAUSE_UNTIL;
+                  } else if (
+                    typeof refined.returnDateIso === "string" &&
+                    /^\d{4}-\d{2}-\d{2}$/.test(refined.returnDateIso)
+                  ) {
+                    const retDate = new Date(`${refined.returnDateIso}T00:00:00.000Z`);
+                    if (!Number.isNaN(retDate.getTime()) && retDate.getTime() > startedMs) {
+                      retDate.setUTCDate(retDate.getUTCDate() - 1);
+                      retDate.setUTCHours(23, 59, 59, 999);
+                      finalUntil = retDate.toISOString();
+                    }
+                  }
+                }
+              }
+
+              const sourceUrl =
+                item.link && /^https?:\/\//i.test(item.link)
+                  ? item.link
+                  : feed.source === "ann_rss"
+                  ? "https://www.animenewsnetwork.com/news/"
+                  : "https://natalie.mu/comic";
+
+              addPendingSuggestion({
+                id: suggestionId,
+                work_id: workId,
+                work_title: getPreferredTitle(media),
+                work_type: matcher.type,
+                cover_image:
+                  media.coverImage?.large || media.coverImage?.medium || undefined,
+                kind: finalKind,
+                suggested_paused_until: finalUntil,
+                reason: finalReason,
+                headline: item.title.slice(0, 160),
+                source: feed.source,
+                source_label: feed.sourceLabel,
+                source_url: sourceUrl,
+                detected_at: item.pubDateMs
+                  ? new Date(item.pubDateMs).toISOString()
+                  : nowIso,
+                confidence: signal.confidence,
+                status: "pending",
+              });
+            }
+          }
+        } catch (feedErr) {
+          console.warn(`Feed scan failed for ${feed.source}:`, feedErr);
+        }
+      }
+    } catch (err) {
+      console.warn("BreakSync Pass 4 (News Scanner) error:", err);
+    }
+
+    // Prune resolved_ids older than 90 days
+    for (const [id, rec] of Object.entries(resolvedIds)) {
+      const recMs = rec?.at ? Date.parse(rec.at) : NaN;
+      if (Number.isFinite(recMs) && startedMs - recMs > RESOLVED_TTL_MS) {
+        delete resolvedIds[id];
+      }
+    }
+
+    const finalItems = [...suggestionsMap.values()].sort((a, b) =>
+      b.detected_at.localeCompare(a.detected_at)
+    );
+    baseSummary.suggestionsTotal = finalItems.length;
+    baseSummary.durationMs = Date.now() - startedMs;
+
+    await suggestionsRef.set({
+      items: finalItems,
+      resolved_ids: resolvedIds,
+      updated_at: nowIso,
+    } satisfies BreakSuggestionsDoc);
+
+    await syncStateRef.set(
+      {
+        running_until: 0,
+        last_run_at: nowIso,
+        last_run_ms: startedMs,
+        last_summary: baseSummary,
+      },
+      { merge: true }
+    );
+    acquiredLock = false;
+
+    return baseSummary;
+  } finally {
+    if (acquiredLock) {
+      await syncStateRef
+        .set({ running_until: 0 }, { merge: true })
+        .catch(() => {});
+    }
+  }
+}
+
+export async function runBreakSyncIfDue(
+  adminDb: Firestore,
+  minIntervalMs: number = DEFAULT_MIN_INTERVAL_MS
+): Promise<BreakSyncSummary> {
+  return runBreakSync(adminDb, { force: false, minIntervalMs });
+}

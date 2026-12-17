@@ -275,8 +275,12 @@ export interface ComputedWorkReleaseInfo {
   behindCount: number;
   isPaused: boolean;
   isIndefinitePause: boolean;
+  isAniListHiatus?: boolean;
   pausedUntil?: string;
   pauseLabel?: string;
+  pauseReason?: string;
+  pauseSourceLabel?: string;
+  pauseSourceUrl?: string;
   isFlexible: boolean;
   flexibleRangeLabel?: string; // e.g. "Ca. Do – So"
   frequencyWeeks: number;
@@ -793,7 +797,13 @@ export function formatPauseStatusLabel(pausedUntilIso?: string): string {
 export function computeWorkReleaseInfo(params: {
   media?: AniListMedia | null;
   override?: CalendarOverride;
-  pauseInfo?: { paused: boolean; paused_until: string } | null;
+  pauseInfo?: {
+    paused: boolean;
+    paused_until: string;
+    reason?: string;
+    source_label?: string;
+    source_url?: string;
+  } | null;
   userWork?: {
     current_episode?: number;
     status?: string;
@@ -826,15 +836,18 @@ export function computeWorkReleaseInfo(params: {
     pauseInfo?.paused && pauseInfo.paused_until && pauseInfo.paused_until > nowIso
   );
   const isUserPaused = userWork?.status === "PAUSED";
-  const isPaused = isGlobalPaused || isUserPaused;
+  const isAniListHiatus = media?.status === "HIATUS";
+  const isPaused = isGlobalPaused || isUserPaused || isAniListHiatus;
   const isIndefinitePause =
     (isGlobalPaused && Boolean(pauseInfo?.paused_until?.startsWith("9999"))) ||
-    (!isGlobalPaused && isUserPaused);
+    (!isGlobalPaused && (isUserPaused || isAniListHiatus));
 
   const pauseLabel = isGlobalPaused
     ? formatPauseStatusLabel(pauseInfo?.paused_until)
     : isUserPaused
     ? "Pausiert (Dein Status)"
+    : isAniListHiatus
+    ? "Hiatus (AniList)"
     : undefined;
 
   const isFlexible = override?.rhythmType === "flexible";
@@ -911,6 +924,7 @@ export function computeWorkReleaseInfo(params: {
       nativeOffline &&
       !isGlobalPaused &&
       !isUserPaused &&
+      !isAniListHiatus &&
       media?.status !== "FINISHED" &&
       media?.status !== "CANCELLED" &&
       media?.status !== "NOT_YET_RELEASED"
@@ -1221,8 +1235,12 @@ export function computeWorkReleaseInfo(params: {
     behindCount,
     isPaused,
     isIndefinitePause,
+    isAniListHiatus,
     pausedUntil: pauseInfo?.paused_until,
     pauseLabel,
+    pauseReason: pauseInfo?.reason,
+    pauseSourceLabel: pauseInfo?.source_label,
+    pauseSourceUrl: pauseInfo?.source_url,
     isFlexible,
     flexibleRangeLabel,
     frequencyWeeks: freqWeeks,

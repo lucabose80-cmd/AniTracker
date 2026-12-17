@@ -17,6 +17,13 @@ import {
   unpauseWork,
   WorkPauseRecord,
 } from "@/lib/db/pauses";
+import {
+  dismissAutoPauseGlobally,
+  getBreakSuggestionsDoc,
+  openBreakReviewModal,
+  openExternalSourceUrl,
+} from "@/lib/db/breaks";
+import type { BreakSuggestionItem } from "@/lib/breaks/types";
 import { WorkSettingsModal } from "@/components/ui/WorkSettingsModal";
 import { useAppStore } from "@/lib/store";
 import { UserWork } from "@/types/database";
@@ -32,6 +39,8 @@ import {
   PlayCircle,
   SlidersHorizontal,
   Check,
+  ExternalLink,
+  BellRing,
 } from "lucide-react";
 import Link from "next/link";
 import { isNativeApp, useIsNativeApp, workHref } from "@/lib/platform";
@@ -107,6 +116,9 @@ export default function CalendarPage() {
   const [pausedWorksMap, setPausedWorksMap] = useState<
     Record<string, WorkPauseRecord>
   >({});
+  const [pendingSuggestions, setPendingSuggestions] = useState<
+    BreakSuggestionItem[]
+  >([]);
   const [isLoading, setIsLoading] = useState(true);
   const pathname = usePathname();
   const [isLoggedIn, setIsLoggedIn] = useState(false);
@@ -132,6 +144,7 @@ export default function CalendarPage() {
       setUserWorkMap({});
       setGlobalOverrides({});
       setPausedWorksMap({});
+      setPendingSuggestions([]);
       setIsLoading(false);
       return;
     }
@@ -141,6 +154,7 @@ export default function CalendarPage() {
     try {
       const works = await getAllUserWorks(user.uid);
       const activeWorks = works.filter((w) => w.status === "CURRENT");
+      const followedIds = new Set(activeWorks.map((w) => w.work_id));
       const ids = activeWorks
         .map((w) => parseInt(w.work_id, 10))
         .filter((n) => !Number.isNaN(n) && n > 0);
@@ -155,15 +169,24 @@ export default function CalendarPage() {
       setNowMs(freshNowMs);
 
       if (ids.length > 0) {
-        const [mediaList, overrides, pauses] = await Promise.all([
+        const [mediaList, overrides, pauses, suggestionsDoc] = await Promise.all([
           fetchAniListBatch(ids),
           getCalendarOverrides(),
           getPausedWorksMap().catch(
             (): Record<string, WorkPauseRecord> => ({})
           ),
+          getBreakSuggestionsDoc().catch(() => ({
+            items: [],
+            updated_at: "",
+          })),
         ]);
         setGlobalOverrides(overrides);
         setPausedWorksMap(pauses);
+        setPendingSuggestions(
+          (suggestionsDoc.items || []).filter(
+            (item) => item.status === "pending" && followedIds.has(item.work_id)
+          )
+        );
 
         const mediaMap: Record<string, AniListMedia> = {};
         const scheduledA: ScheduledCalendarEntry[] = [];
@@ -243,6 +266,7 @@ export default function CalendarPage() {
         setUnscheduledAnime([]);
         setScheduledManga([]);
         setUnscheduledManga([]);
+        setPendingSuggestions([]);
 
         if (isNativeApp()) {
           syncNativeReleaseNotifications({
@@ -284,7 +308,12 @@ export default function CalendarPage() {
     if (isSavingModal) return;
     setIsSavingModal(true);
     try {
-      await unpauseWork(workId);
+      const existingPause = pausedWorksMap[workId];
+      if (existingPause?.auto && existingPause.event_key) {
+        await dismissAutoPauseGlobally(workId, existingPause.event_key);
+      } else {
+        await unpauseWork(workId);
+      }
       await loadData();
       toast.success("Pause aufgehoben.");
     } catch (err) {
@@ -468,6 +497,31 @@ export default function CalendarPage() {
         </div>
       ) : (
         <>
+          {pendingSuggestions.length > 0 && (
+            <div className="bg-accent-soft/75 border border-accent-border rounded-2xl p-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <BellRing size={16} className="text-accent-text shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-white">
+                    {pendingSuggestions.length} vermutete{" "}
+                    {pendingSuggestions.length === 1 ? "Pause" : "Pausen"} für
+                    deine Werke
+                  </p>
+                  <p className="text-[11px] text-gray-300 truncate">
+                    Bitte kurz mit Quellen-Link prüfen & bestätigen
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={openBreakReviewModal}
+                className="shrink-0 px-3 py-1.5 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-bold transition"
+              >
+                Prüfen
+              </button>
+            </div>
+          )}
+
           {/* PAUSED WORKS BAR */}
           {pausedWorksForCurrentType.length > 0 && (
             <div className="bg-amber-950/25 border border-amber-500/35 rounded-2xl p-3 flex flex-col gap-2">
@@ -510,9 +564,29 @@ export default function CalendarPage() {
                           <p className="text-[11px] text-amber-300/90">
                             {formatPauseStatusLabel(pause.paused_until)}
                           </p>
+                          {pause.reason && (
+                            <p className="text-[11px] text-gray-300 truncate mt-0.5">
+                              {pause.reason}
+                            </p>
+                          )}
                         </div>
                       </Link>
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {pause.source_url && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              openExternalSourceUrl(pause.source_url);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-gray-200 hover:text-white text-[11px] font-semibold transition"
+                            title={pause.source_label || "Quelle öffnen"}
+                          >
+                            <ExternalLink size={12} />
+                            Quelle
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={(e) => openScheduleModal(media, e)}

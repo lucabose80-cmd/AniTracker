@@ -6,6 +6,7 @@ import { BottomNav } from "@/components/layout/BottomNav";
 import { SplashScreen } from "@/components/ui/SplashScreen";
 import { ServiceWorkerManager } from "@/components/ServiceWorkerManager";
 import { NativeAppManager } from "@/components/NativeAppManager";
+import { BreakReviewModal } from "@/components/BreakReviewModal";
 import { OfflineBanner } from "@/components/ui/OfflineBanner";
 import { ScrollToTop } from "@/components/ui/ScrollToTop";
 import { FeedbackOverlay } from "@/components/ui/FeedbackOverlay";
@@ -64,6 +65,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <FeedbackOverlay />
           <ServiceWorkerManager />
           <NativeAppManager />
+          <BreakReviewModal />
         </SplashScreen>
       </body>
     </html>
