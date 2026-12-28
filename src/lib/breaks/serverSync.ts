@@ -11,11 +11,14 @@ import type {
   PauseSource,
   WorkBreakMetadata,
 } from "./types";
+import { BREAK_ENGINE_VERSION } from "./types";
 import {
   getActiveMagazineBreak,
   resolveMagazineFromPublicationName,
 } from "./magazines";
 import {
+  type AiringSlot,
+  detectAiringGapBreak,
   detectMangaPlusBreak,
   extractBreakSignalFromArticle,
   extractMangaPlusTitleId,
@@ -29,6 +32,8 @@ const DEFAULT_MIN_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const MU_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const MAX_MU_LOOKUPS_PER_RUN = 12;
 const MAX_MP_LOOKUPS_PER_RUN = 20;
+const MAX_MP_FAILURES_PER_RUN = 3;
+const MAX_PAST_AIRING_CALLS_PER_RUN = 8;
 const MAX_GEMINI_CALLS_PER_RUN = 5;
 const NEWS_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
 const SUGGESTION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -204,6 +209,67 @@ async function fetchAniListMediaForSync(
   return result;
 }
 
+const GET_PAST_AIRINGS = `
+  query($ids: [Int], $from: Int, $to: Int) {
+    Page(page: 1, perPage: 50) {
+      airingSchedules(
+        mediaId_in: $ids
+        airingAt_greater: $from
+        airingAt_lesser: $to
+        sort: TIME_DESC
+      ) {
+        mediaId
+        episode
+        airingAt
+      }
+    }
+  }
+`;
+
+/** Aired episodes of the last 5 weeks per work; 10 weekly shows fill one page of 50 */
+async function fetchPastAirings(
+  ids: number[],
+  nowSec: number
+): Promise<Record<string, AiringSlot[]>> {
+  const result: Record<string, AiringSlot[]> = {};
+  const chunks: number[][] = [];
+  for (let i = 0; i < ids.length; i += 10) chunks.push(ids.slice(i, i + 10));
+
+  for (const chunk of chunks.slice(0, MAX_PAST_AIRING_CALLS_PER_RUN)) {
+    try {
+      const res = await fetch("https://graphql.anilist.co", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          query: GET_PAST_AIRINGS,
+          variables: { ids: chunk, from: nowSec - 35 * 86400, to: nowSec },
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) {
+        console.warn("BreakSync AniList past airings status:", res.status);
+        continue;
+      }
+      const json = await res.json();
+      const rows = (json?.data?.Page?.airingSchedules || []) as Array<
+        AiringSlot & { mediaId: number }
+      >;
+      for (const row of rows) {
+        (result[String(row.mediaId)] ||= []).push({
+          episode: row.episode,
+          airingAt: row.airingAt,
+        });
+      }
+    } catch (err) {
+      console.warn("BreakSync AniList past airings error:", err);
+    }
+  }
+  return result;
+}
+
 interface MuSearchRecord {
   series_id?: number;
   title?: string;
@@ -269,6 +335,7 @@ async function lookupMangaUpdatesMetadata(
       work_id: String(media.id),
       magazine_raw: null,
       magazine_id: null,
+      publications_raw: [],
       mu_series_id: null,
       mu_url: null,
       mu_status: null,
@@ -325,6 +392,9 @@ async function lookupMangaUpdatesMetadata(
     work_id: String(media.id),
     magazine_raw: magazineRaw,
     magazine_id: resolvedMagId,
+    publications_raw: pubs
+      .map((pub) => pub?.publication_name?.trim())
+      .filter((name): name is string => Boolean(name)),
     mu_series_id: detail.series_id ?? best.series_id,
     mu_url:
       detail.url ||
@@ -332,6 +402,16 @@ async function lookupMangaUpdatesMetadata(
     mu_status: typeof detail.status === "string" ? detail.status.trim() : null,
     updated_at: new Date().toISOString(),
   };
+}
+
+/** Resolves from the stored names, so improved aliases also apply to cached works */
+function resolveCachedMagazineId(meta?: WorkBreakMetadata): string | null {
+  if (!meta) return null;
+  for (const name of [...(meta.publications_raw || []), meta.magazine_raw]) {
+    const resolved = resolveMagazineFromPublicationName(name);
+    if (resolved) return resolved.id;
+  }
+  return meta.magazine_id || null;
 }
 
 const GEMINI_MODEL = "gemini-3.5-flash-lite";
@@ -557,7 +637,8 @@ export async function runBreakSync(
         typeof stateData.last_run_at === "string"
           ? Date.parse(stateData.last_run_at)
           : Number(stateData.last_run_ms) || 0;
-      if (Number.isFinite(lastRunMs) && lastRunMs > 0 && startedMs - lastRunMs < minIntervalMs) {
+      const sameEngine = stateData.engine_version === BREAK_ENGINE_VERSION;
+      if (sameEngine && Number.isFinite(lastRunMs) && lastRunMs > 0 && startedMs - lastRunMs < minIntervalMs) {
         return {
           ...baseSummary,
           skipped: true,
@@ -577,6 +658,15 @@ export async function runBreakSync(
   } catch (err) {
     console.warn("BreakSync lock check error:", err);
   }
+
+  const sourceErrors = new Set<string>();
+  const noteSourceError = (source: string, detail: string) => {
+    const entry = `${source}: ${detail}`;
+    if (sourceErrors.has(entry)) return;
+    sourceErrors.add(entry);
+    baseSummary.sourceErrors = [...sourceErrors];
+    console.warn(`BreakSync source unavailable: ${entry}`);
+  };
 
   let acquiredLock = true;
   try {
@@ -608,6 +698,7 @@ export async function runBreakSync(
         {
           running_until: 0,
           last_run_at: nowIso,
+          engine_version: BREAK_ENGINE_VERSION,
           last_run_ms: startedMs,
           last_summary: baseSummary,
         },
@@ -633,6 +724,17 @@ export async function runBreakSync(
         dismissalsRef.get(),
         adminDb.collection("work_metadata").get(),
       ]);
+
+    if (Object.keys(mediaMap).length === 0) {
+      // Do not count this as a finished run, otherwise the cooldown hides the outage
+      console.warn("BreakSync aborted: AniList returned no media");
+      return {
+        ...baseSummary,
+        skipped: true,
+        reason: "anilist_unavailable",
+        durationMs: Date.now() - startedMs,
+      };
+    }
 
     const existingPauses: Record<string, StoredWorkPause> = {};
     for (const pDoc of pausesSnap.docs) {
@@ -736,6 +838,31 @@ export async function runBreakSync(
       baseSummary.autoPausedApplied++;
     };
 
+    const getNextAiring = (media: ActiveAniListMedia): AiringSlot | null => {
+      const slot =
+        media.nextAiringEpisode ||
+        (media.airingSchedule?.nodes || []).find(
+          (n) => typeof n?.airingAt === "number" && n.airingAt > nowSec
+        );
+      return typeof slot?.airingAt === "number" &&
+        typeof slot.episode === "number"
+        ? { episode: slot.episode, airingAt: slot.airingAt }
+        : null;
+    };
+
+    // Only episodes less than 10 days away need the past schedule to reveal a gap
+    const pastAirings = await fetchPastAirings(
+      Object.values(mediaMap)
+        .filter((m) => {
+          if (m.type !== "ANIME" || m.status !== "RELEASING") return false;
+          const next = getNextAiring(m);
+          const days = next ? (next.airingAt - nowSec) / 86400 : 0;
+          return days > 1 && days <= 10;
+        })
+        .map((m) => m.id),
+      nowSec
+    );
+
     // Pass 1: AniList HIATUS + Anime >10d airing gap
     for (const media of Object.values(mediaMap)) {
       const workId = String(media.id);
@@ -769,40 +896,27 @@ export async function runBreakSync(
       }
 
       if (media.type === "ANIME" && media.status === "RELEASING") {
-        const nextEp =
-          media.nextAiringEpisode ||
-          (media.airingSchedule?.nodes || []).find(
-            (n) => typeof n?.airingAt === "number" && n.airingAt > nowSec
-          ) ||
-          null;
+        const nextEp = getNextAiring(media);
+        const gap = nextEp
+          ? detectAiringGapBreak(nextEp, pastAirings[workId] || [], nowSec)
+          : null;
         if (
           nextEp &&
-          typeof nextEp.airingAt === "number" &&
-          typeof nextEp.episode === "number"
+          gap &&
+          canAutoApplyPause(workId, gap.eventKey, "auto_anilist_schedule")
         ) {
-          const diffDays = (nextEp.airingAt - nowSec) / 86400;
-          if (diffDays > 10 && diffDays <= 60) {
-            const airDate = new Date(nextEp.airingAt * 1000);
-            const dateKey = airDate.toISOString().slice(0, 10);
-            const eventKey = `anilist-ep-${nextEp.episode}-${dateKey}`;
-            const pausedUntilIso = new Date(
-              (nextEp.airingAt - 86400) * 1000
-            ).toISOString();
-            if (canAutoApplyPause(workId, eventKey, "auto_anilist_schedule")) {
-              await upsertAutoPause({
-                workId,
-                pausedUntilIso,
-                pausedBy: "system:anilist",
-                reason: `Sende-Pause · Folge ${nextEp.episode} am ${formatDayMonthDe(
-                  airDate
-                )}`,
-                source: "auto_anilist_schedule",
-                sourceLabel: "AniList Sendeplan",
-                sourceUrl: anilistUrl,
-                eventKey,
-              });
-            }
-          }
+          await upsertAutoPause({
+            workId,
+            pausedUntilIso: gap.pausedUntilIso,
+            pausedBy: "system:anilist",
+            reason: `Sende-Pause · Folge ${nextEp.episode} am ${formatDayMonthDe(
+              gap.airDate
+            )}`,
+            source: "auto_anilist_schedule",
+            sourceLabel: "AniList Sendeplan",
+            sourceUrl: anilistUrl,
+            eventKey: gap.eventKey,
+          });
         }
       }
     }
@@ -856,7 +970,11 @@ export async function runBreakSync(
           ? startedMs - Date.parse(meta.updated_at)
           : Infinity;
 
-        if ((!meta || !Number.isFinite(metaAgeMs) || metaAgeMs > MU_CACHE_TTL_MS) && muLookups < MAX_MU_LOOKUPS_PER_RUN) {
+        // Older cache entries kept only the first magazine; look those up once more
+        const isIncomplete =
+          Boolean(meta) && !meta.publications_raw && !resolveCachedMagazineId(meta);
+
+        if ((!meta || isIncomplete || !Number.isFinite(metaAgeMs) || metaAgeMs > MU_CACHE_TTL_MS) && muLookups < MAX_MU_LOOKUPS_PER_RUN) {
           muLookups++;
           baseSummary.muLookups++;
           try {
@@ -878,8 +996,9 @@ export async function runBreakSync(
           }
         }
 
-        if (meta?.magazine_id && media.status === "RELEASING") {
-          const activeBreak = getActiveMagazineBreak(meta.magazine_id, new Date(startedMs));
+        const magazineId = resolveCachedMagazineId(meta);
+        if (magazineId && media.status === "RELEASING") {
+          const activeBreak = getActiveMagazineBreak(magazineId, new Date(startedMs));
           if (
             activeBreak &&
             canAutoApplyPause(workId, activeBreak.eventKey, "auto_magazine")
@@ -930,9 +1049,12 @@ export async function runBreakSync(
     // Pass 3: MANGA Plus exact next chapter check (Shueisha)
     try {
       let mpCount = 0;
+      let mpFailures = 0;
       for (const media of Object.values(mediaMap)) {
         if (media.type !== "MANGA" || media.status !== "RELEASING") continue;
         if (mpCount >= MAX_MP_LOOKUPS_PER_RUN) break;
+        // A blocked source must not hold up the whole run with timeouts
+        if (mpFailures >= MAX_MP_FAILURES_PER_RUN) break;
 
         const titleId = extractMangaPlusTitleId(media.externalLinks);
         if (!titleId) continue;
@@ -952,9 +1074,12 @@ export async function runBreakSync(
               signal: AbortSignal.timeout(5000),
             }
           );
-          if (!res.ok) continue;
           const contentType = res.headers.get("content-type") || "";
-          if (!contentType.includes("json")) continue;
+          if (!res.ok || !contentType.includes("json")) {
+            mpFailures++;
+            noteSourceError("mangaplus", `HTTP ${res.status}`);
+            continue;
+          }
 
           const detailJson = await res.json();
           const detected = detectMangaPlusBreak(detailJson, startedMs);
@@ -976,6 +1101,8 @@ export async function runBreakSync(
           }
         } catch (mpErr) {
           console.warn(`MANGA Plus check failed for ${media.id}:`, mpErr);
+          mpFailures++;
+          noteSourceError("mangaplus", "nicht erreichbar");
         }
       }
     } catch (err) {
@@ -1026,9 +1153,15 @@ export async function runBreakSync(
             },
             signal: AbortSignal.timeout(8000),
           });
-          if (!res.ok) continue;
+          if (!res.ok) {
+            noteSourceError(feed.source, `HTTP ${res.status}`);
+            continue;
+          }
           const xml = await res.text();
           const items = parseRssItems(xml);
+          if (items.length === 0) {
+            noteSourceError(feed.source, "keine Einträge lesbar");
+          }
 
           for (const item of items) {
             if (
@@ -1139,6 +1272,7 @@ export async function runBreakSync(
           }
         } catch (feedErr) {
           console.warn(`Feed scan failed for ${feed.source}:`, feedErr);
+          noteSourceError(feed.source, "nicht erreichbar");
         }
       }
     } catch (err) {
@@ -1169,6 +1303,7 @@ export async function runBreakSync(
       {
         running_until: 0,
         last_run_at: nowIso,
+        engine_version: BREAK_ENGINE_VERSION,
         last_run_ms: startedMs,
         last_summary: baseSummary,
       },

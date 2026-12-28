@@ -177,6 +177,8 @@ function normalizeMagazineString(raw: string): string {
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/shounen/g, "shonen")
+    // MangaUpdates liefert romanisierte Namen wie "Shuukan Shounen Jump"
+    .replace(/\bshuu?kan\b/g, "weekly")
     .replace(/\s+/g, " ")
     .trim();
 }

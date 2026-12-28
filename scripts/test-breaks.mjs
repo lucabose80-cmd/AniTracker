@@ -5,6 +5,7 @@ import {
   resolveMagazineFromPublicationName,
 } from "../src/lib/breaks/magazines.ts";
 import {
+  detectAiringGapBreak,
   detectMangaPlusBreak,
   extractBreakSignalFromArticle,
   extractMangaPlusTitleId,
@@ -41,6 +42,57 @@ test("resolveMagazineFromPublicationName resolves major JP weekly magazines acro
     resolveMagazineFromPublicationName("Morning (Kodansha)")?.id,
     "morning"
   );
+});
+
+test("resolveMagazineFromPublicationName resolves the romanised names MangaUpdates returns", () => {
+  const expected = {
+    "Shuukan Shounen Jump": "weekly_shonen_jump",
+    "Shuukan Young Jump": "weekly_young_jump",
+    "Shuukan Shounen Magazine": "weekly_shonen_magazine",
+    "Shuukan Shounen Sunday": "weekly_shonen_sunday",
+    "Shuukan Shounen Champion": "weekly_shonen_champion",
+    "Shūkan Shōnen Jump": "weekly_shonen_jump",
+  };
+  for (const [name, id] of Object.entries(expected)) {
+    assert.equal(resolveMagazineFromPublicationName(name)?.id, id, name);
+  }
+  for (const name of ["Shounen Jump +", "Tonari no Young Jump", "Morning Two", "Good! Afternoon"]) {
+    assert.equal(resolveMagazineFromPublicationName(name), null, name);
+  }
+});
+
+test("detectAiringGapBreak finds holiday gaps at any point and ignores normal cadence", () => {
+  const sec = (iso) => Date.parse(iso) / 1000;
+  const weekly = (lastIso, lastEp) =>
+    [0, 1, 2, 3].map((i) => ({
+      episode: lastEp - i,
+      airingAt: sec(lastIso) - i * 7 * 86400,
+    }));
+  const next = { episode: 13, airingAt: sec("2027-01-05T14:00:00Z") };
+  const past = weekly("2026-12-22T14:00:00Z", 12);
+
+  // 13 days, 8 days and 2 days before the next episode
+  for (const now of ["2026-12-23T14:00:00Z", "2026-12-28T14:00:00Z", "2027-01-03T14:00:00Z"]) {
+    const found = detectAiringGapBreak(next, past, sec(now));
+    assert.equal(found?.eventKey, "anilist-ep-13-2027-01-05", now);
+    assert.equal(found?.pausedUntilIso, "2027-01-04T14:00:00.000Z");
+  }
+  // Pause is over 24h before the episode
+  assert.equal(detectAiringGapBreak(next, past, sec("2027-01-04T20:00:00Z")), null);
+  // Regular weekly episode
+  assert.equal(
+    detectAiringGapBreak(
+      { episode: 13, airingAt: sec("2026-12-29T14:00:00Z") },
+      past,
+      sec("2026-12-23T14:00:00Z")
+    ),
+    null
+  );
+  // Fortnightly show
+  const fortnightly = past.map((s, i) => ({ ...s, airingAt: past[0].airingAt - i * 14 * 86400 }));
+  assert.equal(detectAiringGapBreak(next, fortnightly, sec("2026-12-28T14:00:00Z")), null);
+  // Unknown history must not be guessed
+  assert.equal(detectAiringGapBreak(next, [], sec("2026-12-28T14:00:00Z")), null);
 });
 
 test("resolveMagazineFromPublicationName rejects monthly and spin-off publications", () => {
@@ -229,4 +281,21 @@ test("detectMangaPlusBreak catches multi-week break for weekly series and ignore
   );
   assert.ok(detected);
   assert.match(detected.reason, /MANGA Plus/);
+
+  // Same kind of break, checked when only 6 days of it are left
+  const running = detectMangaPlusBreak(
+    {
+      success: {
+        titleDetailView: {
+          nextTimeStamp: nowSec + 6 * 86400,
+          lastChapterList: [
+            { startTimeStamp: nowSec - 8 * 86400 },
+            { startTimeStamp: nowSec - 15 * 86400 },
+          ],
+        },
+      },
+    },
+    nowMs
+  );
+  assert.ok(running);
 });

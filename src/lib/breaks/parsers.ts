@@ -444,6 +444,54 @@ export function extractMangaPlusTitleId(
   return null;
 }
 
+export interface AiringSlot {
+  episode: number;
+  airingAt: number;
+}
+
+const BREAK_GAP_DAYS = 10;
+const MAX_ANIME_BREAK_DAYS = 60;
+
+/**
+ * Detects a skipped broadcast. The gap is measured from the previous episode, so a
+ * two-week holiday break is still recognised when fewer than 10 days of it are left.
+ */
+export function detectAiringGapBreak(
+  next: AiringSlot,
+  past: AiringSlot[],
+  nowSec: number
+): { pausedUntilIso: string; eventKey: string; airDate: Date } | null {
+  const daysUntilNext = (next.airingAt - nowSec) / 86400;
+  // The pause ends 24h before the next episode
+  if (daysUntilNext <= 1 || daysUntilNext > MAX_ANIME_BREAK_DAYS) return null;
+
+  if (daysUntilNext <= BREAK_GAP_DAYS) {
+    const aired = past
+      .filter((slot) => slot.airingAt <= nowSec)
+      .sort((a, b) => b.airingAt - a.airingAt);
+    const previous = aired[0];
+    if (!previous || previous.episode !== next.episode - 1) return null;
+
+    const gapDays = (next.airingAt - previous.airingAt) / 86400;
+    if (gapDays <= BREAK_GAP_DAYS || gapDays > MAX_ANIME_BREAK_DAYS) return null;
+
+    // Without a weekly rhythm before the gap this is just the normal cadence
+    const earlierGaps = aired
+      .slice(1)
+      .map((slot, i) => (aired[i].airingAt - slot.airingAt) / 86400)
+      .sort((a, b) => a - b);
+    if (earlierGaps.length === 0) return null;
+    if (earlierGaps[Math.floor((earlierGaps.length - 1) / 2)] > 9.5) return null;
+  }
+
+  const airDate = new Date(next.airingAt * 1000);
+  return {
+    pausedUntilIso: new Date((next.airingAt - 86400) * 1000).toISOString(),
+    eventKey: `anilist-ep-${next.episode}-${airDate.toISOString().slice(0, 10)}`,
+    airDate,
+  };
+}
+
 interface RawMangaPlusChapter {
   startTimeStamp?: number;
   start_time_stamp?: number;
@@ -493,7 +541,7 @@ export function detectMangaPlusBreak(
 
   const nowSec = Math.floor(nowMs / 1000);
   const diffDays = (nextSec - nowSec) / 86400;
-  if (diffDays <= 10 || diffDays > 90) {
+  if (diffDays <= 1 || diffDays > 90) {
     return null;
   }
 
@@ -524,6 +572,14 @@ export function detectMangaPlusBreak(
   }
 
   const uniqueSorted = [...new Set(chapterTimestamps)].sort((a, b) => b - a);
+  // Measure from the latest chapter, so a break is also found while it is running
+  const latestPastSec = uniqueSorted.find((ts) => ts <= nowSec);
+  const gapDays =
+    latestPastSec !== undefined ? (nextSec - latestPastSec) / 86400 : diffDays;
+  if (Math.max(gapDays, diffDays) <= 10) {
+    return null;
+  }
+
   let looksWeekly = false;
   if (uniqueSorted.length >= 2) {
     const latestGapDays = (uniqueSorted[0] - uniqueSorted[1]) / 86400;

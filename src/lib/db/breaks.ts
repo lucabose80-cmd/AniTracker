@@ -7,11 +7,16 @@ import {
   withNativeOfflineRead,
 } from "@/lib/nativeOffline";
 import { unpauseWork, WorkPauseRecord } from "@/lib/db/pauses";
-import type { BreakSuggestionsDoc } from "@/lib/breaks/types";
+import {
+  BREAK_ENGINE_VERSION,
+  type BreakSuggestionsDoc,
+} from "@/lib/breaks/types";
 
 export const OPEN_BREAK_REVIEW_EVENT = "anipulse:open-break-review";
 const SEEN_AUTO_PAUSES_KEY = "anipulse_seen_auto_pauses_v1";
-const CLIENT_SYNC_THROTTLE_KEY = "anipulse_last_client_break_sync_ms";
+const CLIENT_SYNC_THROTTLE_KEY = `anipulse_last_client_break_sync_ms_v${BREAK_ENGINE_VERSION}`;
+const SYNC_POLL_INTERVAL_MS = 8000;
+const SYNC_POLL_ATTEMPTS = 15;
 
 export function openBreakReviewModal(): void {
   if (typeof window === "undefined") return;
@@ -130,6 +135,24 @@ export async function dismissAutoPauseGlobally(
   }
 }
 
+/** Waits until a run newer than `previousRunMs` has been stored by the server */
+async function waitForBreakSync(previousRunMs: number): Promise<boolean> {
+  if (!db) return false;
+  for (let i = 0; i < SYNC_POLL_ATTEMPTS; i++) {
+    await new Promise((resolve) => setTimeout(resolve, SYNC_POLL_INTERVAL_MS));
+    try {
+      const snap = await getDoc(doc(db, "app_config", "break_sync_state"));
+      const data = snap.exists() ? snap.data() || {} : {};
+      if ((Number(data.last_run_ms) || 0) > previousRunMs) return true;
+      // Nobody is working on it any more
+      if (!((Number(data.running_until) || 0) > Date.now())) return false;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export async function triggerBreakSyncIfStale(
   minAgeMs: number = 12 * 60 * 60 * 1000
 ): Promise<boolean> {
@@ -152,21 +175,36 @@ export async function triggerBreakSyncIfStale(
         ? Date.parse(data.last_run_at)
         : Number(data.last_run_ms) || 0;
 
-    if (Number.isFinite(lastRunMs) && lastRunMs > 0 && Date.now() - lastRunMs < minAgeMs) {
+    const sameEngine = data.engine_version === BREAK_ENGINE_VERSION;
+    if (sameEngine && Number.isFinite(lastRunMs) && lastRunMs > 0 && Date.now() - lastRunMs < minAgeMs) {
       window.localStorage.setItem(CLIENT_SYNC_THROTTLE_KEY, String(Date.now()));
       return false;
     }
 
     window.localStorage.setItem(CLIENT_SYNC_THROTTLE_KEY, String(Date.now()));
     const idToken = await auth.currentUser.getIdToken();
-    const res = await apiFetch("/api/cron/sync-breaks", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-      },
-    });
+    // The Android app gives up after 20s while the server keeps going, and another
+    // device may already be syncing. In both cases wait for the stored result.
+    const previousRunMs = Number(data.last_run_ms) || 0;
+    let res: Response;
+    try {
+      res = await apiFetch("/api/cron/sync-breaks", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+        },
+      });
+    } catch {
+      return await waitForBreakSync(previousRunMs);
+    }
     if (!res.ok) return false;
-    const json = (await res.json().catch(() => ({}))) as { skipped?: boolean };
+    const json = (await res.json().catch(() => ({}))) as {
+      skipped?: boolean;
+      reason?: string;
+    };
+    if (json.reason === "sync_in_progress") {
+      return await waitForBreakSync(previousRunMs);
+    }
     return json.skipped !== true;
   } catch {
     return false;
