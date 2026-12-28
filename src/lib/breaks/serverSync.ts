@@ -9,6 +9,7 @@ import type {
   BreakSyncSummary,
   ExternalLinkItem,
   PauseSource,
+  StoredPauseRecord,
   WorkBreakMetadata,
 } from "./types";
 import { BREAK_ENGINE_VERSION } from "./types";
@@ -75,19 +76,7 @@ interface ActiveAniListMedia {
   externalLinks?: ExternalLinkItem[] | null;
 }
 
-interface StoredWorkPause {
-  work_id?: string;
-  paused?: boolean;
-  paused_until?: string;
-  paused_by?: string;
-  reason?: string;
-  source?: PauseSource | string;
-  source_label?: string;
-  source_url?: string;
-  auto?: boolean;
-  event_key?: string;
-  detected_at?: string;
-}
+type StoredWorkPause = StoredPauseRecord;
 
 const GET_ACTIVE_MEDIA_BATCH = `
   query($ids: [Int]) {
@@ -1389,6 +1378,25 @@ export async function runBreakSync(
       }
     } catch (err) {
       console.warn("BreakSync Pass 3 (News Scanner) error:", err);
+    }
+
+    // A run takes over a minute: keep answers and lifted pauses saved meanwhile
+    const latestSnap = await suggestionsRef.get();
+    if (latestSnap.exists) {
+      const latest = latestSnap.data() as BreakSuggestionsDoc;
+      Object.assign(resolvedIds, latest.resolved_ids || {});
+      for (const item of latest.items || []) {
+        if (item.source !== "lifted_pause") continue;
+        for (const [id, known] of suggestionsMap) {
+          if (known.source === "lifted_pause" && known.work_id === item.work_id) {
+            suggestionsMap.delete(id);
+          }
+        }
+        suggestionsMap.set(item.id, item);
+      }
+      for (const id of suggestionsMap.keys()) {
+        if (resolvedIds[id]) suggestionsMap.delete(id);
+      }
     }
 
     // Prune resolved_ids older than 90 days

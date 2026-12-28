@@ -7,6 +7,7 @@ import {
   withNativeOfflineRead,
 } from "@/lib/nativeOffline";
 import { unpauseWork, WorkPauseRecord } from "@/lib/db/pauses";
+import { AniListMedia, getAniListTitle } from "@/types/anilist";
 import {
   BREAK_ENGINE_VERSION,
   type BreakSuggestionsDoc,
@@ -18,9 +19,12 @@ const CLIENT_SYNC_THROTTLE_KEY = `anipulse_last_client_break_sync_ms_v${BREAK_EN
 const SYNC_POLL_INTERVAL_MS = 8000;
 const SYNC_POLL_ATTEMPTS = 23;
 
-export function openBreakReviewModal(): void {
+/** With a workId, the question about that work comes first */
+export function openBreakReviewModal(workId?: string): void {
   if (typeof window === "undefined") return;
-  window.dispatchEvent(new CustomEvent(OPEN_BREAK_REVIEW_EVENT));
+  window.dispatchEvent(
+    new CustomEvent(OPEN_BREAK_REVIEW_EVENT, { detail: { workId } })
+  );
 }
 
 export function sanitizeExternalSourceUrl(url?: string | null): string | null {
@@ -102,15 +106,21 @@ export async function respondToBreakSuggestion(payload: {
   return (await res.json()) as { ok: boolean; remainingCount?: number };
 }
 
+/** Lifts a pause for everyone. Resolves to true when the question is open again. */
 export async function dismissAutoPauseGlobally(
   workId: string,
-  eventKey?: string
-): Promise<void> {
+  eventKey?: string,
+  askAgain?: {
+    workTitle?: string;
+    workType?: string;
+    coverImage?: string | null;
+  }
+): Promise<boolean> {
   assertNativeOnlineWrite("Pause aufheben");
   const user = auth?.currentUser;
   if (!user || isNativeOffline()) {
     await unpauseWork(workId);
-    return;
+    return false;
   }
 
   try {
@@ -125,14 +135,38 @@ export async function dismissAutoPauseGlobally(
         action: "dismiss_auto_pause",
         workId,
         ...(eventKey ? { eventKey } : {}),
+        ...(askAgain ? { ...askAgain, askAgain: true } : {}),
       }),
     });
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
+    const json = (await res.json().catch(() => ({}))) as { asked?: boolean };
+    return json.asked === true;
   } catch {
     await unpauseWork(workId);
+    return false;
   }
+}
+
+/**
+ * For every "Pause aufheben" button: lifts the pause and turns it back into an open
+ * question, so that a lift by mistake is undone with one tap. Show it with
+ * `openBreakReviewModal(workId)` when this resolves to true.
+ */
+export async function liftPauseAndAskAgain(
+  workId: string,
+  media?: {
+    title?: AniListMedia["title"];
+    type?: string;
+    coverImage?: { large?: string | null; medium?: string | null } | null;
+  } | null
+): Promise<boolean> {
+  return dismissAutoPauseGlobally(workId, undefined, {
+    workTitle: getAniListTitle(media as AniListMedia, `Werk #${workId}`),
+    workType: media?.type,
+    coverImage: media?.coverImage?.large || media?.coverImage?.medium,
+  });
 }
 
 /** Waits until a run newer than `previousRunMs` has been stored by the server */

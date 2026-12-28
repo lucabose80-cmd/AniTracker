@@ -26,7 +26,23 @@ export type BreakSuggestionSource =
   | "mangaupdates_releases"
   | "mangaupdates_status"
   | "mangaplus"
-  | "anilist_schedule";
+  | "anilist_schedule"
+  | "lifted_pause";
+
+/** A document in `work_pauses` */
+export interface StoredPauseRecord {
+  work_id?: string;
+  paused?: boolean;
+  paused_until?: string;
+  paused_by?: string;
+  reason?: string;
+  source?: PauseSource | string;
+  source_label?: string;
+  source_url?: string;
+  auto?: boolean;
+  event_key?: string;
+  detected_at?: string;
+}
 
 export interface BreakSuggestionItem {
   id: string;
@@ -46,6 +62,8 @@ export interface BreakSuggestionItem {
   status: "pending" | "confirmed" | "rejected";
   resolved_by?: string;
   resolved_at?: string;
+  /** Only for "lifted_pause": restored unchanged when the answer is yes */
+  lifted_pause?: StoredPauseRecord;
 }
 
 export interface BreakResolvedRecord {

@@ -1250,6 +1250,35 @@ export function computeWorkReleaseInfo(params: {
   };
 }
 
+/**
+ * Pause that skips the next `releases` releases of a work and ends the day before the
+ * one after them. Null when no rhythm is known.
+ */
+export function computeRhythmPause(params: {
+  media?: AniListMedia | null;
+  override?: CalendarOverride;
+  releases: number;
+  nowMs?: number;
+}): { untilIso: string; resumesAt: number } | null {
+  const { media, override, nowMs } = params;
+  const releases = Math.max(1, Math.trunc(params.releases));
+  const next = computeWorkReleaseInfo({ media, override, nowMs });
+  if (!next.hasSchedule || !next.airingAt) return null;
+
+  const until = new Date(next.airingAt * 1000);
+  until.setDate(until.getDate() + releases * next.frequencyWeeks * 7 - 1);
+  until.setHours(23, 59, 59, 999);
+  const untilIso = until.toISOString();
+
+  const after = computeWorkReleaseInfo({
+    media,
+    override,
+    nowMs,
+    pauseInfo: { paused: true, paused_until: untilIso },
+  });
+  return after.airingAt ? { untilIso, resumesAt: after.airingAt } : null;
+}
+
 export interface UpcomingReleaseOccurrence {
   workId: string;
   title: string;
