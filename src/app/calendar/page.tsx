@@ -60,6 +60,8 @@ const DAYS = [
   { label: "Sonntag", short: "So", value: 0 },
 ];
 
+const PAUSED_COLLAPSED_KEY = "anipulse_calendar_paused_collapsed";
+
 interface ScheduledCalendarEntry {
   media: AniListMedia;
   releaseInfo: ComputedWorkReleaseInfo;
@@ -128,6 +130,15 @@ export default function CalendarPage() {
     "ALL"
   );
   const [isUnscheduledOpen, setIsUnscheduledOpen] = useState(false);
+  // Safe to read here: the paused section only renders after data has loaded.
+  const [isPausedOpen, setIsPausedOpen] = useState(() => {
+    if (typeof window === "undefined") return true;
+    try {
+      return window.localStorage.getItem(PAUSED_COLLAPSED_KEY) !== "1";
+    } catch {
+      return true;
+    }
+  });
   const [updatingIds, setUpdatingIds] = useState<Record<string, boolean>>({});
   const [modalWork, setModalWork] = useState<AniListMedia | null>(null);
   const [isSavingModal, setIsSavingModal] = useState(false);
@@ -291,6 +302,16 @@ export default function CalendarPage() {
     });
     return () => unsubscribe();
   }, [pathname, reloadTrigger, loadData]);
+
+  const togglePausedOpen = () => {
+    const nextOpen = !isPausedOpen;
+    setIsPausedOpen(nextOpen);
+    try {
+      window.localStorage.setItem(PAUSED_COLLAPSED_KEY, nextOpen ? "0" : "1");
+    } catch {
+      // ignore localStorage errors
+    }
+  };
 
   const openScheduleModal = (media: AniListMedia, e?: React.MouseEvent) => {
     if (e) {
@@ -525,16 +546,32 @@ export default function CalendarPage() {
           {/* PAUSED WORKS BAR */}
           {pausedWorksForCurrentType.length > 0 && (
             <div className="bg-amber-950/25 border border-amber-500/35 rounded-2xl p-3 flex flex-col gap-2">
-              <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={togglePausedOpen}
+                aria-expanded={isPausedOpen}
+                aria-controls="calendar-paused-works"
+                className="flex items-center justify-between gap-2 w-full text-left -m-3 p-3 box-content"
+              >
                 <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
                   <PauseCircle size={15} />
                   Aktuell pausierte Werke ({pausedWorksForCurrentType.length})
                 </span>
-                <span className="text-[11px] text-amber-200/70">
-                  1-Klick zum Fortsetzen
+                <span className="flex items-center gap-1.5 text-[11px] text-amber-200/70">
+                  {isPausedOpen ? "Zuklappen" : "Anzeigen"}
+                  <ChevronDown
+                    size={16}
+                    className={`shrink-0 text-amber-300 transition-transform duration-200 ${
+                      isPausedOpen ? "rotate-180" : ""
+                    }`}
+                  />
                 </span>
-              </div>
-              <div className="flex flex-col gap-1.5">
+              </button>
+              <div
+                id="calendar-paused-works"
+                hidden={!isPausedOpen}
+                className={isPausedOpen ? "flex flex-col gap-1.5" : "hidden"}
+              >
                 {pausedWorksForCurrentType.map(({ pause, media }) => {
                   const strId = media.id.toString();
                   const cover =
