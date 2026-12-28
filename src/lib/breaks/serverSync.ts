@@ -11,6 +11,7 @@ import type {
   PauseSource,
   WorkBreakMetadata,
 } from "./types";
+import { BREAK_ENGINE_VERSION } from "./types";
 import {
   getActiveMagazineBreak,
   resolveMagazineFromPublicationName,
@@ -27,12 +28,11 @@ import {
 } from "./parsers";
 
 const INDEFINITE_PAUSE_UNTIL = "9999-12-31T23:59:59.999Z";
-/** Bump when detection changes, so the next run is not held back by the cooldown */
-const BREAK_ENGINE_VERSION = 2;
 const DEFAULT_MIN_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const MU_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const MAX_MU_LOOKUPS_PER_RUN = 12;
 const MAX_MP_LOOKUPS_PER_RUN = 20;
+const MAX_MP_FAILURES_PER_RUN = 3;
 const MAX_PAST_AIRING_CALLS_PER_RUN = 8;
 const MAX_GEMINI_CALLS_PER_RUN = 5;
 const NEWS_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
@@ -1049,9 +1049,12 @@ export async function runBreakSync(
     // Pass 3: MANGA Plus exact next chapter check (Shueisha)
     try {
       let mpCount = 0;
+      let mpFailures = 0;
       for (const media of Object.values(mediaMap)) {
         if (media.type !== "MANGA" || media.status !== "RELEASING") continue;
         if (mpCount >= MAX_MP_LOOKUPS_PER_RUN) break;
+        // A blocked source must not hold up the whole run with timeouts
+        if (mpFailures >= MAX_MP_FAILURES_PER_RUN) break;
 
         const titleId = extractMangaPlusTitleId(media.externalLinks);
         if (!titleId) continue;
@@ -1073,6 +1076,7 @@ export async function runBreakSync(
           );
           const contentType = res.headers.get("content-type") || "";
           if (!res.ok || !contentType.includes("json")) {
+            mpFailures++;
             noteSourceError("mangaplus", `HTTP ${res.status}`);
             continue;
           }
@@ -1097,6 +1101,7 @@ export async function runBreakSync(
           }
         } catch (mpErr) {
           console.warn(`MANGA Plus check failed for ${media.id}:`, mpErr);
+          mpFailures++;
           noteSourceError("mangaplus", "nicht erreichbar");
         }
       }

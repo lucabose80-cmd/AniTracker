@@ -1,3 +1,9 @@
+/**
+ * Bump when detection changes: server and app then ignore the cooldown once, so
+ * running breaks show up right after an update.
+ */
+export const BREAK_ENGINE_VERSION = 2;
+
 export interface ExternalLinkItem {
   site?: string | null;
   url?: string | null;
