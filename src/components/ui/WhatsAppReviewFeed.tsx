@@ -49,6 +49,11 @@ import {
   updateReviewList,
 } from "@/lib/db/feedback";
 import { updateEpisodeProgress } from "@/lib/db/works";
+import {
+  applyDraftsToWork,
+  DraftAwareAvailability,
+  getProgressTargets,
+} from "@/lib/reviewDrafts";
 import { CalendarOverride, computeWorkReleaseInfo } from "@/lib/db/calendar";
 import { WorkPauseRecord } from "@/lib/db/pauses";
 import {
@@ -76,6 +81,8 @@ interface SelectableWork {
   open_count: number;
   is_caught_up: boolean;
 }
+
+type PickableWork = SelectableWork & DraftAwareAvailability;
 
 interface ComparisonEntry {
   user_id: string;
@@ -233,8 +240,12 @@ export default function WhatsAppReviewFeed({
   const [pickerSearch, setPickerSearch] = useState("");
   const [rawSearchResults, setRawSearchResults] = useState<SelectableWork[]>([]);
   const [rawIsSearchingAniList, setRawIsSearchingAniList] = useState(false);
+  // Alle Entwürfe außer dem, der gerade bearbeitet wird
+  const otherDraftItems = useMemo(
+    () => draftItems.filter((_, idx) => idx !== editingDraftIndex),
+    [draftItems, editingDraftIndex]
+  );
   const isPickerSearchActive = isPickerOpen && pickerSearch.trim().length >= 2;
-  const searchResults = isPickerSearchActive ? rawSearchResults : [];
   const isSearchingAniList = isPickerSearchActive && rawIsSearchingAniList;
   const [selectedWork, setSelectedWork] = useState<SelectableWork | null>(null);
   const [epMode, setEpMode] = useState<"SINGLE" | "RANGE" | "MULTI">("SINGLE");
@@ -776,20 +787,15 @@ export default function WhatsAppReviewFeed({
     setIsPickerOpen(true);
   };
 
-  const handleSelectWork = (work: SelectableWork) => {
+  const handleSelectWork = (work: PickableWork) => {
     if (work.is_caught_up) return;
-    const rawNextEp = work.current_episode > 0 ? work.current_episode + 1 : 1;
-    const nextEp =
-      work.max_allowed !== null
-        ? Math.max(1, Math.min(rawNextEp, work.max_allowed))
-        : rawNextEp;
+    const nextEp = work.next_episode;
     const defaultRangeEnd =
-      work.max_allowed !== null
-        ? Math.max(nextEp, work.max_allowed)
-        : Math.max(
-            nextEp + 1,
-            work.current_episode > 0 ? work.current_episode + 5 : 10
-          );
+      work.open_until ??
+      Math.max(
+        nextEp + 1,
+        work.current_episode > 0 ? work.current_episode + 5 : 10
+      );
     setSelectedWork(work);
     setEpMode("SINGLE");
     setEpNum(nextEp);
@@ -808,8 +814,13 @@ export default function WhatsAppReviewFeed({
   const handleSwitchEpMode = (mode: "SINGLE" | "RANGE" | "MULTI") => {
     setEpMode(mode);
     if (mode === "RANGE") {
+      const hasOtherDrafts = otherDraftItems.some(
+        (d) => d.work_id === selectedWork?.work_id
+      );
       const start =
-        selectedWork && selectedWork.current_episode === 0 ? 1 : epNum;
+        selectedWork && selectedWork.current_episode === 0 && !hasOtherDrafts
+          ? 1
+          : epNum;
       const rawEnd = Math.max(start + 1, epEndNum, epNum);
       const end =
         selectedWork && selectedWork.max_allowed !== null
@@ -1043,11 +1054,9 @@ export default function WhatsAppReviewFeed({
         }
 
         // Update progress for items explicitly marked with updateProgress
-        const progressUpdates = draftItems.filter((item) => item.updateProgress);
-        for (const item of progressUpdates) {
-          const targetEp = getReviewItemTargetEpisode(item);
-          await updateEpisodeProgress(currentUserUid, item.work_id, targetEp);
-          onProgressUpdated?.(item.work_id, targetEp);
+        for (const [workId, targetEp] of getProgressTargets(draftItems)) {
+          await updateEpisodeProgress(currentUserUid, workId, targetEp);
+          onProgressUpdated?.(workId, targetEp);
         }
 
         if (updated) {
@@ -1071,12 +1080,10 @@ export default function WhatsAppReviewFeed({
           itemsToSave
         );
 
-        const progressUpdates = draftItems.filter((item) => item.updateProgress);
         await Promise.all(
-          progressUpdates.map(async (item) => {
-            const targetEp = getReviewItemTargetEpisode(item);
-            await updateEpisodeProgress(currentUserUid, item.work_id, targetEp);
-            onProgressUpdated?.(item.work_id, targetEp);
+          getProgressTargets(draftItems).map(async ([workId, targetEp]) => {
+            await updateEpisodeProgress(currentUserUid, workId, targetEp);
+            onProgressUpdated?.(workId, targetEp);
           })
         );
 
@@ -1316,17 +1323,31 @@ export default function WhatsAppReviewFeed({
     }
   };
 
-  const localFilteredWorks = useMemo(() => {
+  const localFilteredWorks = useMemo<PickableWork[]>(() => {
     const q = pickerSearch.trim().toLowerCase();
-    if (!q) return activeSelectableWorks;
+    if (!q) {
+      return activeSelectableWorks
+        .map((w) => applyDraftsToWork(w, otherDraftItems))
+        .filter((w) => !w.is_caught_up);
+    }
     return allLibrarySelectableWorks
       .filter((w) => w.title.toLowerCase().includes(q))
+      .map((w) => applyDraftsToWork(w, otherDraftItems))
       .sort(
         (a, b) =>
           Number(a.is_caught_up) - Number(b.is_caught_up) ||
           a.title.localeCompare(b.title, "de")
       );
-  }, [pickerSearch, activeSelectableWorks, allLibrarySelectableWorks]);
+  }, [
+    pickerSearch,
+    activeSelectableWorks,
+    allLibrarySelectableWorks,
+    otherDraftItems,
+  ]);
+
+  const searchResults: PickableWork[] = isPickerSearchActive
+    ? rawSearchResults.map((w) => applyDraftsToWork(w, otherDraftItems))
+    : [];
 
   const pickerMaxAllowed =
     editingDraftIndex === null && selectedWork && selectedWork.max_allowed !== null
@@ -2212,9 +2233,13 @@ export default function WhatsAppReviewFeed({
                   {!pickerSearch.trim() && localFilteredWorks.length === 0 && (
                     <div className="py-6 px-3 text-center rounded-xl bg-surface-inset/70 border border-white/5">
                       <p className="text-xs font-medium text-gray-300">
-                        Du bist bei allen aktiven{" "}
-                        {composerMediaType === "MANGA" ? "Mangas" : "Animes"}{" "}
-                        auf dem aktuellen Stand.
+                        {activeSelectableWorks.length > 0
+                          ? "Alles Offene steht schon in deinem Entwurf."
+                          : `Du bist bei allen aktiven ${
+                              composerMediaType === "MANGA"
+                                ? "Mangas"
+                                : "Animes"
+                            } auf dem aktuellen Stand.`}
                       </p>
                       <p className="text-[11px] text-gray-500 mt-1">
                         Sobald{" "}
@@ -2264,6 +2289,8 @@ export default function WhatsAppReviewFeed({
                               {work.media_type} • Stand:{" "}
                               {work.media_type === "MANGA" ? "Kap." : "Folge"}{" "}
                               {work.current_episode}
+                              {work.drafted_count > 0 &&
+                                ` • ${work.drafted_count} im Entwurf`}
                             </p>
                           </div>
                           {work.is_caught_up ? (
@@ -2319,6 +2346,8 @@ export default function WhatsAppReviewFeed({
                                 ` • Stand: ${
                                   work.media_type === "MANGA" ? "Kap." : "Folge"
                                 } ${work.current_episode}`}
+                              {work.drafted_count > 0 &&
+                                ` • ${work.drafted_count} im Entwurf`}
                             </p>
                           </div>
                           {work.is_caught_up ? (
