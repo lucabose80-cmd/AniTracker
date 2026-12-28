@@ -61,6 +61,13 @@ function getCurrentAniListSeason(): {
   return { season: "FALL", seasonYear: year, label: `Herbst ${year}` };
 }
 
+const LIBRARY_STATUS_LABELS: Record<string, string> = {
+  CURRENT: "Aktiv",
+  PLANNING: "Wunschliste",
+  COMPLETED: "Fertig",
+  PAUSED: "Pausiert",
+};
+
 type OtherUserTrack = {
   userId: string;
   username: string;
@@ -110,6 +117,9 @@ function SearchContent() {
   const [hiddenMyWorkIds, setHiddenMyWorkIds] = useState<Set<number>>(
     new Set()
   );
+  const [myStatusByWorkId, setMyStatusByWorkId] = useState<
+    Record<number, string>
+  >({});
   const [queryExcludeIds, setQueryExcludeIds] = useState<number[]>([]);
   const [allMyLibraryIds, setAllMyLibraryIds] = useState<Set<number>>(
     new Set()
@@ -195,6 +205,7 @@ function SearchContent() {
       setCurrentUserUid(user?.uid || null);
       if (!user) {
         setHiddenMyWorkIds(new Set());
+        setMyStatusByWorkId({});
         setQueryExcludeIds([]);
         setAllMyLibraryIds(new Set());
         setMyRatedWorksRaw([]);
@@ -214,11 +225,13 @@ function SearchContent() {
 
         const hiddenIds = new Set<number>();
         const allMyIds = new Set<number>();
+        const statusById: Record<number, string> = {};
         const ratedRaw: Array<{ workId: number; score: number }> = [];
         myWorks.forEach((w) => {
           const parsed = parseInt(w.work_id, 10);
           if (!Number.isNaN(parsed)) {
             allMyIds.add(parsed);
+            statusById[parsed] = w.status;
             const score =
               Number(w.evaluation?.overallScore) ||
               Number(w.evaluation?.manualScore) ||
@@ -239,6 +252,7 @@ function SearchContent() {
         ratedRaw.sort((a, b) => b.score - a.score);
         setMyRatedWorksRaw(ratedRaw);
         setHiddenMyWorkIds(hiddenIds);
+        setMyStatusByWorkId(statusById);
         setQueryExcludeIds(Array.from(hiddenIds));
         setAllMyLibraryIds(allMyIds);
 
@@ -538,16 +552,25 @@ function SearchContent() {
           }
         } else {
           if (!cancelled) setRecReasonByWorkId({});
-          const data = await fetchAniList<{
-            Page?: { media?: AniListMedia[] };
-          }>(SEARCH_WORKS, {
-            search: query,
-            type: contentType,
-            perPage: 24,
-            genre_in: genreParam,
-            excludeIds: excludeParam,
-          });
-          if (!cancelled) setResults(data?.Page?.media || []);
+          // A search by title also returns works that are already in the library
+          const searchByType = async (type: "ANIME" | "MANGA") => {
+            const data = await fetchAniList<{
+              Page?: { media?: AniListMedia[] };
+            }>(SEARCH_WORKS, {
+              search: query,
+              type,
+              perPage: 24,
+              genre_in: genreParam,
+            });
+            return data?.Page?.media || [];
+          };
+          let found = await searchByType(contentType);
+          if (found.length === 0 && !cancelled) {
+            found = await searchByType(
+              contentType === "ANIME" ? "MANGA" : "ANIME"
+            );
+          }
+          if (!cancelled) setResults(found);
         }
       } catch (err) {
         if (!cancelled) console.error(err);
@@ -598,7 +621,9 @@ function SearchContent() {
     }
 
     const workId = work.id.toString();
-    const totalCount = work.type === "MANGA" ? work.chapters : work.episodes;
+    const totalCount = (work.type ?? contentType) === "MANGA"
+        ? work.chapters
+        : work.episodes;
     const initialEpisode =
       status === "COMPLETED" && typeof totalCount === "number" && totalCount > 0
         ? totalCount
@@ -621,10 +646,11 @@ function SearchContent() {
       const remainingCount = results.filter(
         (r) => !nextHidden.has(r.id)
       ).length;
-      if (remainingCount < 12) {
+      if (!query && remainingCount < 12) {
         setQueryExcludeIds(Array.from(nextHidden));
       }
 
+      setMyStatusByWorkId((prev) => ({ ...prev, [work.id]: status }));
       setAllMyLibraryIds((prev) => {
         const next = new Set(prev);
         next.add(work.id);
@@ -647,8 +673,16 @@ function SearchContent() {
   };
 
   const visibleResults = useMemo(() => {
+    if (query) return results;
     return results.filter((w) => !hiddenMyWorkIds.has(w.id));
-  }, [results, hiddenMyWorkIds]);
+  }, [query, results, hiddenMyWorkIds]);
+
+  const otherTypeLabel =
+    query && results[0]?.type && results[0].type !== contentType
+      ? results[0].type === "MANGA"
+        ? "Manga und Manhwa"
+        : "Anime"
+      : null;
 
   return (
     <div className="flex flex-col gap-5 px-4 pt-6 pb-4 max-w-4xl mx-auto">
@@ -673,6 +707,7 @@ function SearchContent() {
                 type="button"
                 onClick={() => {
                   setInput("");
+                  setQueryExcludeIds(Array.from(hiddenMyWorkIds));
                   router.push("/search");
                 }}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white p-1"
@@ -1110,10 +1145,18 @@ function SearchContent() {
                 </>
               )}
             </h2>
-            <span className="text-[11px] text-gray-500">
-              Nur neue Werke für dich
-            </span>
+            {!query && (
+              <span className="text-[11px] text-gray-500">
+                Nur neue Werke für dich
+              </span>
+            )}
           </div>
+          {otherTypeLabel && (
+            <p className="text-xs text-gray-400">
+              Keine {contentType === "ANIME" ? "Anime" : "Manga"} gefunden. Das
+              sind Treffer bei {otherTypeLabel}.
+            </p>
+          )}
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
             {visibleResults.map((work) => {
@@ -1128,6 +1171,9 @@ function SearchContent() {
                 (t) => t.status === "PLANNING"
               );
               const hasFriendTracking = otherTracks.length > 0;
+              const libraryLabel = hiddenMyWorkIds.has(work.id)
+                ? LIBRARY_STATUS_LABELS[myStatusByWorkId[work.id]]
+                : undefined;
               const recReason =
                 discoverTab === "FOR_YOU"
                   ? recReasonByWorkId[work.id]
@@ -1160,6 +1206,14 @@ function SearchContent() {
 
                   {/* Top-left badges */}
                   <div className="absolute top-2 left-2 right-11 flex flex-col items-start gap-1 pointer-events-none z-10">
+                    {libraryLabel && (
+                      <div className="inline-flex items-center gap-1 rounded-md bg-accent px-2 py-0.5 text-[10px] font-extrabold text-white shadow-md max-w-full">
+                        <Check size={11} className="shrink-0" />
+                        <span className="truncate">
+                          Bibliothek: {libraryLabel}
+                        </span>
+                      </div>
+                    )}
                     {activeFriends.length > 0 && (
                       <div className="inline-flex items-center gap-1 rounded-md bg-emerald-600/95 backdrop-blur-md px-2 py-0.5 text-[10px] font-extrabold text-white shadow-md border border-emerald-400/40 max-w-full">
                         <PlayCircle size={11} className="shrink-0" />
@@ -1186,32 +1240,34 @@ function SearchContent() {
                   </div>
 
                   {/* Quick Add action buttons */}
-                  <div className="absolute top-2 right-2 flex flex-col gap-1.5 z-10">
-                    <button
-                      type="button"
-                      onClick={(e) => handleQuickAdd(e, work, "CURRENT")}
-                      className="bg-accent/90 hover:bg-accent-hover text-white p-1.5 rounded-full shadow-lg backdrop-blur border border-white/15"
-                      title="Als Aktiv hinzufügen"
-                    >
-                      <PlayCircle size={15} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => handleQuickAdd(e, work, "PLANNING")}
-                      className="bg-purple-600/90 hover:bg-purple-500 text-white p-1.5 rounded-full shadow-lg backdrop-blur border border-white/15"
-                      title="Auf die Wunschliste"
-                    >
-                      <Bookmark size={15} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => handleQuickAdd(e, work, "COMPLETED")}
-                      className="bg-emerald-600/90 hover:bg-emerald-500 text-white p-1.5 rounded-full shadow-lg backdrop-blur border border-white/15"
-                      title="Als Fertig markieren"
-                    >
-                      <CheckCircle size={15} />
-                    </button>
-                  </div>
+                  {!libraryLabel && (
+                    <div className="absolute top-2 right-2 flex flex-col gap-1.5 z-10">
+                      <button
+                        type="button"
+                        onClick={(e) => handleQuickAdd(e, work, "CURRENT")}
+                        className="bg-accent/90 hover:bg-accent-hover text-white p-1.5 rounded-full shadow-lg backdrop-blur border border-white/15"
+                        title="Als Aktiv hinzufügen"
+                      >
+                        <PlayCircle size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => handleQuickAdd(e, work, "PLANNING")}
+                        className="bg-purple-600/90 hover:bg-purple-500 text-white p-1.5 rounded-full shadow-lg backdrop-blur border border-white/15"
+                        title="Auf die Wunschliste"
+                      >
+                        <Bookmark size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => handleQuickAdd(e, work, "COMPLETED")}
+                        className="bg-emerald-600/90 hover:bg-emerald-500 text-white p-1.5 rounded-full shadow-lg backdrop-blur border border-white/15"
+                        title="Als Fertig markieren"
+                      >
+                        <CheckCircle size={15} />
+                      </button>
+                    </div>
+                  )}
 
                   <div className="absolute bottom-0 w-full bg-gradient-to-t from-black/95 via-black/75 to-transparent p-3 pt-6">
                     <h3 className="font-bold text-white text-xs sm:text-sm line-clamp-2 leading-snug">
@@ -1250,12 +1306,12 @@ function SearchContent() {
       ) : query ? (
         <div className="text-center text-gray-500 mt-8 flex flex-col items-center gap-2.5">
           <p>
-            Keine neuen Ergebnisse für „{query}“
+            Keine Ergebnisse für „{query}“
             {selectedGenres.length > 0
               ? ` (${selectedGenres.join(", ")})`
               : ""}{" "}
-            gefunden (bereits in deiner Bibliothek befindliche Werke sind
-            ausgeblendet).
+            gefunden, weder bei Anime noch bei Manga und Manhwa. Prüfe die
+            Schreibweise oder versuche es mit nur einem Wort aus dem Titel.
           </p>
           {selectedGenres.length > 0 && (
             <button
