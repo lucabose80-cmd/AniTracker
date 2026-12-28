@@ -19,9 +19,8 @@ import {
 import {
   type AiringSlot,
   detectAiringGapBreak,
-  detectMangaPlusBreak,
+  detectOverdueRelease,
   extractBreakSignalFromArticle,
-  extractMangaPlusTitleId,
   matchArticleToWork,
   normalizeTitleForMatch,
   parseRssItems,
@@ -30,12 +29,20 @@ import {
 const INDEFINITE_PAUSE_UNTIL = "9999-12-31T23:59:59.999Z";
 const DEFAULT_MIN_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const MU_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
-const MAX_MU_LOOKUPS_PER_RUN = 12;
-const MAX_MP_LOOKUPS_PER_RUN = 20;
-const MAX_MP_FAILURES_PER_RUN = 3;
+/** MangaUpdates is asked one work at a time; what does not fit moves to the next run */
+const MU_TIME_BUDGET_MS = 75 * 1000;
+const BACKLOG_MIN_INTERVAL_MS = 10 * 60 * 1000;
+const RELEASE_RECHECK_MS = 20 * 60 * 60 * 1000;
+const LOCK_MS = 180 * 1000;
 const MAX_PAST_AIRING_CALLS_PER_RUN = 8;
 const MAX_GEMINI_CALLS_PER_RUN = 5;
 const NEWS_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
+const NEWS_SOURCES = [
+  "ann_rss",
+  "myanimelist_rss",
+  "crunchyroll_rss",
+  "anime_corner_rss",
+] as const;
 const SUGGESTION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const RESOLVED_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
 
@@ -293,8 +300,14 @@ interface MuSeriesDetail {
 async function lookupMangaUpdatesMetadata(
   media: ActiveAniListMedia
 ): Promise<WorkBreakMetadata | null> {
-  const searchTitle = (media.title?.romaji || media.title?.english || "").trim();
-  if (!searchTitle) return null;
+  const searchTitles = [
+    ...new Set(
+      [media.title?.romaji, media.title?.english]
+        .map((title) => title?.trim())
+        .filter((title): title is string => Boolean(title))
+    ),
+  ];
+  if (searchTitles.length === 0) return null;
 
   const candidateNorms = new Set(
     collectCandidateTitles(media)
@@ -305,34 +318,48 @@ async function lookupMangaUpdatesMetadata(
     candidateNorms.add(media.title.native.trim().toLowerCase());
   }
 
-  const searchRes = await fetch("https://api.mangaupdates.com/v1/series/search", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: JSON.stringify({
-      search: searchTitle,
-      perpage: 5,
-      stype: "title",
-    }),
-    signal: AbortSignal.timeout(6000),
-  });
+  const isTitleMatch = (title?: string): boolean => {
+    const norm = normalizeTitleForMatch(title || "");
+    return norm.length > 0 && candidateNorms.has(norm);
+  };
 
-  if (!searchRes.ok) {
-    return null;
+  let best: MuSearchRecord | null = null;
+  for (const [index, searchTitle] of searchTitles.entries()) {
+    if (index > 0) await sleep(650);
+    const searchRes = await fetch("https://api.mangaupdates.com/v1/series/search", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        search: searchTitle,
+        perpage: 5,
+        stype: "title",
+      }),
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!searchRes.ok) return null;
+
+    const searchJson = (await searchRes.json()) as {
+      results?: Array<{ record?: MuSearchRecord; hit_title?: string }>;
+    };
+    // Only an exact title counts: a similar series would bring wrong pauses
+    const matches = (searchJson.results || [])
+      .filter((r) => isTitleMatch(r.record?.title) || isTitleMatch(r.hit_title))
+      .map((r) => r.record)
+      .filter((rec): rec is MuSearchRecord => Boolean(rec?.series_id))
+      .filter((rec) => !/novel|doujinshi/i.test(rec.type || ""));
+    if (matches.length > 0) {
+      best = matches[0];
+      break;
+    }
   }
 
-  const searchJson = (await searchRes.json()) as {
-    results?: Array<{ record?: MuSearchRecord }>;
-  };
-  const candidates = (searchJson?.results || [])
-    .map((r) => r?.record)
-    .filter((rec): rec is MuSearchRecord => Boolean(rec?.series_id));
-
-  if (candidates.length === 0) {
+  if (!best?.series_id) {
     return {
       work_id: String(media.id),
+      title_matched: false,
       magazine_raw: null,
       magazine_id: null,
       publications_raw: [],
@@ -342,22 +369,6 @@ async function lookupMangaUpdatesMetadata(
       updated_at: new Date().toISOString(),
     };
   }
-
-  let best = candidates[0];
-  let bestScore = -1;
-  for (const cand of candidates) {
-    let score = 0;
-    const normCand = normalizeTitleForMatch(cand.title || "");
-    if (normCand && candidateNorms.has(normCand)) score += 10;
-    if (cand.type && cand.type.toLowerCase() === "manga") score += 4;
-    if (cand.type && cand.type.toLowerCase() === "novel") score -= 8;
-    if (score > bestScore) {
-      bestScore = score;
-      best = cand;
-    }
-  }
-
-  if (!best?.series_id) return null;
 
   const detailRes = await fetch(
     `https://api.mangaupdates.com/v1/series/${best.series_id}`,
@@ -392,6 +403,7 @@ async function lookupMangaUpdatesMetadata(
     work_id: String(media.id),
     magazine_raw: magazineRaw,
     magazine_id: resolvedMagId,
+    title_matched: true,
     publications_raw: pubs
       .map((pub) => pub?.publication_name?.trim())
       .filter((name): name is string => Boolean(name)),
@@ -402,6 +414,31 @@ async function lookupMangaUpdatesMetadata(
     mu_status: typeof detail.status === "string" ? detail.status.trim() : null,
     updated_at: new Date().toISOString(),
   };
+}
+
+async function fetchMangaUpdatesReleaseDates(seriesId: number): Promise<string[] | null> {
+  const res = await fetch("https://api.mangaupdates.com/v1/releases/search", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      search: String(seriesId),
+      search_type: "series",
+      perpage: 25,
+      orderby: "date",
+    }),
+    signal: AbortSignal.timeout(6000),
+  });
+  if (!res.ok) return null;
+  const json = (await res.json()) as {
+    results?: Array<{ record?: { release_date?: string } }>;
+  };
+  const dates = (json.results || [])
+    .map((entry) => entry.record?.release_date)
+    .filter((date): date is string => /^\d{4}-\d{2}-\d{2}$/.test(date || ""));
+  return [...new Set(dates)];
 }
 
 /** Resolves from the stored names, so improved aliases also apply to cached works */
@@ -613,7 +650,8 @@ export async function runBreakSync(
     suggestionsAdded: 0,
     suggestionsTotal: 0,
     muLookups: 0,
-    mangaPlusChecked: 0,
+    muBacklog: 0,
+    releaseChecks: 0,
     newsItemsScanned: 0,
     geminiUsed: 0,
     durationMs: 0,
@@ -637,8 +675,12 @@ export async function runBreakSync(
         typeof stateData.last_run_at === "string"
           ? Date.parse(stateData.last_run_at)
           : Number(stateData.last_run_ms) || 0;
+      const effectiveIntervalMs =
+        Number(stateData.last_summary?.muBacklog) > 0
+          ? Math.min(minIntervalMs, BACKLOG_MIN_INTERVAL_MS)
+          : minIntervalMs;
       const sameEngine = stateData.engine_version === BREAK_ENGINE_VERSION;
-      if (sameEngine && Number.isFinite(lastRunMs) && lastRunMs > 0 && startedMs - lastRunMs < minIntervalMs) {
+      if (sameEngine && Number.isFinite(lastRunMs) && lastRunMs > 0 && startedMs - lastRunMs < effectiveIntervalMs) {
         return {
           ...baseSummary,
           skipped: true,
@@ -650,7 +692,7 @@ export async function runBreakSync(
 
     await syncStateRef.set(
       {
-        running_until: startedMs + 90_000,
+        running_until: startedMs + LOCK_MS,
         last_attempt_at: nowIso,
       },
       { merge: true }
@@ -958,40 +1000,71 @@ export async function runBreakSync(
 
     // Pass 2: MangaUpdates API v1 + Weekly Magazine Holiday Calendar
     try {
-      let muLookups = 0;
       const activeManga = Object.values(mediaMap).filter(
         (m) => m.type === "MANGA" && m.status !== "FINISHED" && m.status !== "CANCELLED"
+      );
+
+      const needsLookup = (workId: string): boolean => {
+        const meta = metadataByWork[workId];
+        if (!meta) return true;
+        const ageMs = startedMs - Date.parse(meta.updated_at);
+        // Older cache entries may point to a merely similar series; look them up once more
+        const isIncomplete = meta.title_matched === undefined;
+        return isIncomplete || !Number.isFinite(ageMs) || ageMs > MU_CACHE_TTL_MS;
+      };
+      const needsReleases = (workId: string): boolean => {
+        const meta = metadataByWork[workId];
+        if (!meta?.mu_series_id || !meta.title_matched) return false;
+        if (!meta.releases_checked_at) return true;
+        const ageMs = startedMs - Date.parse(meta.releases_checked_at);
+        if (!Number.isFinite(ageMs)) return true;
+        if (ageMs < RELEASE_RECHECK_MS) return false;
+        // Ask again only once the known history looks overdue, otherwise weekly
+        return (
+          ageMs > 7 * 24 * 60 * 60 * 1000 ||
+          detectOverdueRelease(meta.release_dates || [], startedMs) !== null
+        );
+      };
+      const isPausedNow = (workId: string): boolean =>
+        Boolean(existingPauses[workId]?.paused) &&
+        (existingPauses[workId]?.paused_until || "") > nowIso;
+
+      // Works that were never looked up come first, so a new title is not stuck
+      // behind refreshes of old ones
+      activeManga.sort(
+        (a, b) =>
+          Number(Boolean(metadataByWork[String(a.id)])) -
+          Number(Boolean(metadataByWork[String(b.id)]))
       );
 
       for (const media of activeManga) {
         const workId = String(media.id);
         let meta = metadataByWork[workId];
-        const metaAgeMs = meta?.updated_at
-          ? startedMs - Date.parse(meta.updated_at)
-          : Infinity;
 
-        // Older cache entries kept only the first magazine; look those up once more
-        const isIncomplete =
-          Boolean(meta) && !meta.publications_raw && !resolveCachedMagazineId(meta);
-
-        if ((!meta || isIncomplete || !Number.isFinite(metaAgeMs) || metaAgeMs > MU_CACHE_TTL_MS) && muLookups < MAX_MU_LOOKUPS_PER_RUN) {
-          muLookups++;
-          baseSummary.muLookups++;
-          try {
-            const fetched = await lookupMangaUpdatesMetadata(media);
-            if (fetched) {
-              const cleanMeta = stripUndefinedFields(fetched);
-              await adminDb
-                .collection("work_metadata")
-                .doc(workId)
-                .set(cleanMeta);
-              metadataByWork[workId] = cleanMeta;
-              meta = cleanMeta;
+        const outOfTime = Date.now() - startedMs > MU_TIME_BUDGET_MS;
+        if (needsLookup(workId)) {
+          if (outOfTime) {
+            baseSummary.muBacklog++;
+          } else {
+            baseSummary.muLookups++;
+            try {
+              const fetched = await lookupMangaUpdatesMetadata(media);
+              if (fetched) {
+                const cleanMeta = stripUndefinedFields({
+                  ...fetched,
+                  release_dates: meta?.release_dates,
+                  releases_checked_at: meta?.releases_checked_at,
+                });
+                await adminDb
+                  .collection("work_metadata")
+                  .doc(workId)
+                  .set(cleanMeta);
+                metadataByWork[workId] = cleanMeta;
+                meta = cleanMeta;
+              }
+            } catch (muErr) {
+              console.warn(`MangaUpdates lookup failed for ${workId}:`, muErr);
             }
-          } catch (muErr) {
-            console.warn(`MangaUpdates lookup failed for ${workId}:`, muErr);
-          }
-          if (muLookups < MAX_MU_LOOKUPS_PER_RUN) {
             await sleep(650);
           }
         }
@@ -999,6 +1072,16 @@ export async function runBreakSync(
         const magazineId = resolveCachedMagazineId(meta);
         if (magazineId && media.status === "RELEASING") {
           const activeBreak = getActiveMagazineBreak(magazineId, new Date(startedMs));
+          const existing = existingPauses[workId];
+          if (
+            existing?.source === "auto_magazine" &&
+            existing.event_key !== activeBreak?.eventKey
+          ) {
+            // The calendar no longer backs this pause
+            await adminDb.collection("work_pauses").doc(workId).delete();
+            delete existingPauses[workId];
+            baseSummary.autoPausedCleared++;
+          }
           if (
             activeBreak &&
             canAutoApplyPause(workId, activeBreak.eventKey, "auto_magazine")
@@ -1015,12 +1098,40 @@ export async function runBreakSync(
             });
           }
         }
+      }
 
+      // Second round, so that slow history requests never delay magazine breaks
+      for (const media of activeManga) {
+        const workId = String(media.id);
+        if (media.status !== "RELEASING") continue;
+        if (needsReleases(workId)) {
+          if (Date.now() - startedMs > MU_TIME_BUDGET_MS) {
+            baseSummary.muBacklog++;
+            continue;
+          }
+          baseSummary.releaseChecks++;
+          const seriesId = metadataByWork[workId].mu_series_id as number;
+          const dates = await fetchMangaUpdatesReleaseDates(seriesId).catch(() => null);
+          if (dates) {
+            const patch = { release_dates: dates, releases_checked_at: nowIso };
+            await adminDb
+              .collection("work_metadata")
+              .doc(workId)
+              .set(patch, { merge: true });
+            metadataByWork[workId] = { ...metadataByWork[workId], ...patch };
+          } else {
+            noteSourceError("mangaupdates_releases", "nicht lesbar");
+          }
+          await sleep(650);
+        }
+
+        const meta = metadataByWork[workId];
+        const lastRelease = meta?.release_dates?.[0];
         if (
-          meta?.mu_status &&
+          meta?.title_matched &&
+          meta.mu_status &&
           /hiatus/i.test(meta.mu_status) &&
-          media.status !== "HIATUS" &&
-          !(existingPauses[workId]?.paused && (existingPauses[workId]?.paused_until || "") > nowIso)
+          !isPausedNow(workId)
         ) {
           addPendingSuggestion({
             id: `mu-hiatus-${workId}`,
@@ -1031,7 +1142,10 @@ export async function runBreakSync(
               media.coverImage?.large || media.coverImage?.medium || undefined,
             kind: "hiatus",
             suggested_paused_until: INDEFINITE_PAUSE_UNTIL,
-            reason: `MangaUpdates meldet Hiatus (${meta.mu_status.slice(0, 60)})`,
+            // Shows a series that has quietly resumed before it is paused for good
+            reason: lastRelease
+              ? `MangaUpdates meldet Hiatus · letztes Kapitel am ${formatDayMonthDe(new Date(lastRelease))}`
+              : "MangaUpdates meldet Hiatus",
             source: "mangaupdates_status",
             source_label: "MangaUpdates",
             source_url:
@@ -1041,93 +1155,74 @@ export async function runBreakSync(
             status: "pending",
           });
         }
+
+        const overdue = detectOverdueRelease(meta?.release_dates || [], startedMs);
+        const suggestionId = overdue
+          ? `mu-overdue-${workId}-${overdue.lastReleaseDate}`
+          : null;
+        // A new chapter or a known pause answers the question
+        for (const [id, item] of suggestionsMap) {
+          if (
+            item.work_id === workId &&
+            item.source === "mangaupdates_releases" &&
+            (id !== suggestionId || isPausedNow(workId))
+          ) {
+            suggestionsMap.delete(id);
+          }
+        }
+        if (!overdue || !suggestionId || isPausedNow(workId)) continue;
+        if ([...suggestionsMap.values()].some((item) => item.work_id === workId)) continue;
+
+        const until = new Date(startedMs + Math.max(7, overdue.usualGapDays) * 86400000);
+        until.setUTCHours(23, 59, 59, 999);
+        addPendingSuggestion({
+          id: suggestionId,
+          work_id: workId,
+          work_title: getPreferredTitle(media),
+          work_type: "MANGA",
+          cover_image:
+            media.coverImage?.large || media.coverImage?.medium || undefined,
+          kind: "break",
+          suggested_paused_until: until.toISOString(),
+          reason: `Seit ${overdue.daysSince} Tagen kein neues Kapitel, sonst etwa alle ${overdue.usualGapDays} Tage`,
+          source: "mangaupdates_releases",
+          source_label: "MangaUpdates",
+          source_url: meta.mu_url || "https://www.mangaupdates.com/",
+          detected_at: nowIso,
+          confidence: "medium",
+          status: "pending",
+        });
       }
     } catch (err) {
       console.warn("BreakSync Pass 2 (MangaUpdates/Magazine) error:", err);
     }
 
-    // Pass 3: MANGA Plus exact next chapter check (Shueisha)
-    try {
-      let mpCount = 0;
-      let mpFailures = 0;
-      for (const media of Object.values(mediaMap)) {
-        if (media.type !== "MANGA" || media.status !== "RELEASING") continue;
-        if (mpCount >= MAX_MP_LOOKUPS_PER_RUN) break;
-        // A blocked source must not hold up the whole run with timeouts
-        if (mpFailures >= MAX_MP_FAILURES_PER_RUN) break;
-
-        const titleId = extractMangaPlusTitleId(media.externalLinks);
-        if (!titleId) continue;
-
-        mpCount++;
-        baseSummary.mangaPlusChecked++;
-        try {
-          const res = await fetch(
-            `https://jumpg-webapi.tokyo-cdn.com/api/title_detailV3?title_id=${encodeURIComponent(
-              titleId
-            )}&format=json`,
-            {
-              headers: {
-                Accept: "application/json",
-                "User-Agent": "AniPulse/2.0",
-              },
-              signal: AbortSignal.timeout(5000),
-            }
-          );
-          const contentType = res.headers.get("content-type") || "";
-          if (!res.ok || !contentType.includes("json")) {
-            mpFailures++;
-            noteSourceError("mangaplus", `HTTP ${res.status}`);
-            continue;
-          }
-
-          const detailJson = await res.json();
-          const detected = detectMangaPlusBreak(detailJson, startedMs);
-          const workId = String(media.id);
-          if (
-            detected &&
-            canAutoApplyPause(workId, detected.eventKey, "auto_mangaplus")
-          ) {
-            await upsertAutoPause({
-              workId,
-              pausedUntilIso: detected.pausedUntilIso,
-              pausedBy: "system:mangaplus",
-              reason: detected.reason,
-              source: "auto_mangaplus",
-              sourceLabel: "MANGA Plus",
-              sourceUrl: `https://mangaplus.shueisha.co.jp/titles/${titleId}`,
-              eventKey: detected.eventKey,
-            });
-          }
-        } catch (mpErr) {
-          console.warn(`MANGA Plus check failed for ${media.id}:`, mpErr);
-          mpFailures++;
-          noteSourceError("mangaplus", "nicht erreichbar");
-        }
-      }
-    } catch (err) {
-      console.warn("BreakSync Pass 3 (MANGA Plus) error:", err);
-    }
-
-    // Pass 4: News Scanner (ANN RSS + Comic Natalie RSS + optional GEMINI_API_KEY)
+    // Pass 3: News Scanner (RSS feeds + optional GEMINI_API_KEY)
     try {
       const feedDefs: Array<{
         url: string;
-        lang: "en" | "ja";
-        source: "ann_rss" | "comic_natalie_rss";
+        source: (typeof NEWS_SOURCES)[number];
         sourceLabel: string;
       }> = [
         {
           url: "https://www.animenewsnetwork.com/all/rss.xml",
-          lang: "en",
           source: "ann_rss",
           sourceLabel: "Anime News Network",
         },
         {
-          url: "https://natalie.mu/comic/feed/news",
-          lang: "ja",
-          source: "comic_natalie_rss",
-          sourceLabel: "Comic Natalie",
+          url: "https://myanimelist.net/rss/news.xml",
+          source: "myanimelist_rss",
+          sourceLabel: "MyAnimeList",
+        },
+        {
+          url: "https://cr-news-api-service.prd.crunchyrollsvc.com/v1/en-US/rss",
+          source: "crunchyroll_rss",
+          sourceLabel: "Crunchyroll News",
+        },
+        {
+          url: "https://animecorner.me/feed/",
+          source: "anime_corner_rss",
+          sourceLabel: "Anime Corner",
         },
       ];
 
@@ -1143,6 +1238,24 @@ export async function runBreakSync(
           nativeTitle: m.title?.native || null,
         },
       }));
+
+      // Several feeds report the same break; ask only once per work
+      const hasRecentNews = (workId: string): boolean => {
+        if (existingPauses[workId]?.paused_until === INDEFINITE_PAUSE_UNTIL) return true;
+        const isPending = [...suggestionsMap.values()].some(
+          (item) =>
+            item.work_id === workId &&
+            NEWS_SOURCES.some((source) => source === item.source)
+        );
+        return (
+          isPending ||
+          Object.entries(resolvedIds).some(
+            ([id, rec]) =>
+              NEWS_SOURCES.some((source) => id.startsWith(`${source}-${workId}-`)) &&
+              startedMs - Date.parse(rec.at) < NEWS_MAX_AGE_MS
+          )
+        );
+      };
 
       for (const feed of feedDefs) {
         try {
@@ -1172,13 +1285,14 @@ export async function runBreakSync(
             }
             baseSummary.newsItemsScanned++;
 
-            const signal = extractBreakSignalFromArticle(item, feed.lang);
+            const signal = extractBreakSignalFromArticle(item, "en");
             if (!signal) continue;
 
             for (const { media, matcher } of workMatchDescriptors) {
               if (!matchArticleToWork(item.title, matcher)) continue;
 
               const workId = String(media.id);
+              if (hasRecentNews(workId)) continue;
               const guidHash = crypto
                 .createHash("sha1")
                 .update(`${feed.source}:${workId}:${item.guid || item.link || item.title}`)
@@ -1244,9 +1358,7 @@ export async function runBreakSync(
               const sourceUrl =
                 item.link && /^https?:\/\//i.test(item.link)
                   ? item.link
-                  : feed.source === "ann_rss"
-                  ? "https://www.animenewsnetwork.com/news/"
-                  : "https://natalie.mu/comic";
+                  : new URL(feed.url).origin;
 
               addPendingSuggestion({
                 id: suggestionId,
@@ -1276,7 +1388,7 @@ export async function runBreakSync(
         }
       }
     } catch (err) {
-      console.warn("BreakSync Pass 4 (News Scanner) error:", err);
+      console.warn("BreakSync Pass 3 (News Scanner) error:", err);
     }
 
     // Prune resolved_ids older than 90 days
@@ -1310,6 +1422,18 @@ export async function runBreakSync(
       { merge: true }
     );
     acquiredLock = false;
+
+    const sourceCounts: Record<string, number> = {};
+    for (const pause of Object.values(existingPauses)) {
+      if (!pause.auto || (pause.paused_until || "") <= nowIso) continue;
+      const source = pause.source || "unbekannt";
+      sourceCounts[source] = (sourceCounts[source] || 0) + 1;
+    }
+    for (const item of finalItems) {
+      const source = `frage_${item.source}`;
+      sourceCounts[source] = (sourceCounts[source] || 0) + 1;
+    }
+    console.log("BreakSync done:", JSON.stringify({ ...baseSummary, sourceCounts }));
 
     return baseSummary;
   } finally {

@@ -16,7 +16,7 @@ export const OPEN_BREAK_REVIEW_EVENT = "anipulse:open-break-review";
 const SEEN_AUTO_PAUSES_KEY = "anipulse_seen_auto_pauses_v1";
 const CLIENT_SYNC_THROTTLE_KEY = `anipulse_last_client_break_sync_ms_v${BREAK_ENGINE_VERSION}`;
 const SYNC_POLL_INTERVAL_MS = 8000;
-const SYNC_POLL_ATTEMPTS = 15;
+const SYNC_POLL_ATTEMPTS = 23;
 
 export function openBreakReviewModal(): void {
   if (typeof window === "undefined") return;
@@ -176,7 +176,8 @@ export async function triggerBreakSyncIfStale(
         : Number(data.last_run_ms) || 0;
 
     const sameEngine = data.engine_version === BREAK_ENGINE_VERSION;
-    if (sameEngine && Number.isFinite(lastRunMs) && lastRunMs > 0 && Date.now() - lastRunMs < minAgeMs) {
+    const hasBacklog = Number(data.last_summary?.muBacklog) > 0;
+    if (sameEngine && !hasBacklog && Number.isFinite(lastRunMs) && lastRunMs > 0 && Date.now() - lastRunMs < minAgeMs) {
       window.localStorage.setItem(CLIENT_SYNC_THROTTLE_KEY, String(Date.now()));
       return false;
     }
