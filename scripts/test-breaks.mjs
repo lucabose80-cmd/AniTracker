@@ -6,9 +6,8 @@ import {
 } from "../src/lib/breaks/magazines.ts";
 import {
   detectAiringGapBreak,
-  detectMangaPlusBreak,
+  detectOverdueRelease,
   extractBreakSignalFromArticle,
-  extractMangaPlusTitleId,
   matchArticleToWork,
   parseRssItems,
 } from "../src/lib/breaks/parsers.ts";
@@ -113,13 +112,10 @@ test("getActiveMagazineBreak detects Golden Week, Obon, Year-End, and New Year b
   assert.ok(xmasBreak);
   assert.match(xmasBreak.eventKey, /year-end/);
 
-  // Weekly Shonen Magazine (Wednesday): Jan 13, 2027 is New Year break
-  const nyBreak = getActiveMagazineBreak(
-    "weekly_shonen_magazine",
-    new Date("2027-01-12T10:00:00Z")
+  assert.match(
+    getActiveMagazineBreak("weekly_shonen_jump", new Date("2027-01-10T10:00:00Z")).eventKey,
+    /new-year/
   );
-  assert.ok(nyBreak);
-  assert.match(nyBreak.eventKey, /new-year/);
 
   // Golden Week May 2027
   const gwBreak = getActiveMagazineBreak(
@@ -232,70 +228,48 @@ test("matchArticleToWork and extractBreakSignalFromArticle handle EN/JA breaks a
   assert.equal(jaSignal.suggestedPausedUntil, "9999-12-31T23:59:59.999Z");
 });
 
-test("detectMangaPlusBreak catches multi-week break for weekly series and ignores regular 7-day cadence", () => {
-  assert.equal(
-    extractMangaPlusTitleId([
-      { site: "Official Site", url: "https://one-piece.com" },
-      { site: "MANGA Plus", url: "https://mangaplus.shueisha.co.jp/titles/100020" },
-    ]),
-    "100020"
-  );
+test("winter breaks match the published issue dates of 2025/26 and 2026/27", () => {
+  // Skipped issue days; the day itself must be covered
+  const skipped = {
+    weekly_shonen_jump: ["2026-12-28", "2027-01-11"],
+    weekly_young_jump: ["2026-12-31"],
+    weekly_shonen_magazine: ["2025-12-17", "2025-12-31", "2026-12-16", "2026-12-30"],
+    weekly_shonen_sunday: ["2025-12-17", "2025-12-31", "2026-12-16", "2026-12-30"],
+    morning: ["2026-12-17", "2026-12-31"],
+    weekly_shonen_champion: ["2025-12-18", "2026-01-01", "2026-12-17", "2026-12-31"],
+    weekly_young_magazine: ["2025-12-29", "2026-12-21", "2027-01-04"],
+  };
+  const published = {
+    weekly_shonen_jump: ["2026-12-21", "2027-01-04"],
+    weekly_young_jump: ["2026-12-24", "2027-01-07"],
+    weekly_shonen_magazine: ["2025-12-24", "2026-01-14", "2026-12-23", "2027-01-06", "2027-01-13"],
+    weekly_shonen_sunday: ["2025-12-24", "2026-12-23", "2027-01-06", "2027-01-13"],
+    morning: ["2026-12-24", "2027-01-07", "2027-01-14"],
+    weekly_shonen_champion: ["2025-12-25", "2026-12-24", "2027-01-07"],
+    weekly_young_magazine: ["2025-12-22", "2026-12-28", "2027-01-18"],
+  };
+  const at = (id, day) => getActiveMagazineBreak(id, new Date(`${day}T10:00:00Z`));
+  for (const [id, days] of Object.entries(skipped)) {
+    for (const day of days) assert.ok(at(id, day), `${id} ${day} fehlt`);
+  }
+  for (const [id, days] of Object.entries(published)) {
+    for (const day of days) assert.equal(at(id, day), null, `${id} ${day} erschien`);
+  }
+});
 
-  const nowMs = Date.parse("2026-12-17T00:00:00Z");
-  const nowSec = Math.floor(nowMs / 1000);
-
-  // Regular 7-day schedule -> null
-  assert.equal(
-    detectMangaPlusBreak(
-      {
-        success: {
-          titleDetailView: {
-            nextTimeStamp: nowSec + 4 * 86400,
-            lastChapterList: [
-              { startTimeStamp: nowSec - 3 * 86400 },
-              { startTimeStamp: nowSec - 10 * 86400 },
-            ],
-          },
-        },
-      },
-      nowMs
-    ),
-    null
-  );
-
-  // 14-day break on a weekly series -> break detected with pausedUntil 24h before release
-  const detected = detectMangaPlusBreak(
-    {
-      success: {
-        titleDetailView: {
-          nextTimeStamp: nowSec + 14 * 86400,
-          nonAppearanceInfo: "Author break",
-          lastChapterList: [
-            { startTimeStamp: nowSec - 3 * 86400 },
-            { startTimeStamp: nowSec - 10 * 86400 },
-          ],
-        },
-      },
-    },
-    nowMs
-  );
-  assert.ok(detected);
-  assert.match(detected.reason, /MANGA Plus/);
-
-  // Same kind of break, checked when only 6 days of it are left
-  const running = detectMangaPlusBreak(
-    {
-      success: {
-        titleDetailView: {
-          nextTimeStamp: nowSec + 6 * 86400,
-          lastChapterList: [
-            { startTimeStamp: nowSec - 8 * 86400 },
-            { startTimeStamp: nowSec - 15 * 86400 },
-          ],
-        },
-      },
-    },
-    nowMs
-  );
-  assert.ok(running);
+test("detectOverdueRelease reports stopped series and stays quiet on normal ones", () => {
+  const now = Date.parse("2026-12-28T15:00:00Z");
+  // Real MangaUpdates dates
+  const stopped = ["2026-11-15", "2026-11-08", "2026-10-31", "2026-10-24", "2026-10-18", "2026-10-11", "2026-10-04", "2026-09-27"];
+  assert.deepEqual(detectOverdueRelease(stopped, now), {
+    lastReleaseDate: "2026-11-15",
+    daysSince: 43,
+    usualGapDays: 7,
+  });
+  const biweekly = ["2026-12-15", "2026-11-19", "2026-11-06", "2026-10-22", "2026-10-07", "2026-09-16", "2026-09-03", "2026-08-18"];
+  const fortnightly = ["2026-12-26", "2026-12-17", "2026-12-01", "2026-11-15", "2026-10-24", "2026-10-11", "2026-09-25", "2026-09-11"];
+  const abandoned = ["2024-08-19", "2024-07-30", "2024-07-24", "2024-07-16", "2024-07-07", "2024-06-30", "2024-06-22"];
+  for (const dates of [biweekly, fortnightly, abandoned, stopped.slice(0, 4), []]) {
+    assert.equal(detectOverdueRelease(dates, now), null);
+  }
 });

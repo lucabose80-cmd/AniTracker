@@ -3,6 +3,12 @@ export interface MagazineInfo {
   displayName: string;
   publisher: string;
   releaseWeekday: number; // 0 = Sun, 1 = Mon, ..., 6 = Sat
+  /**
+   * Skipped weeks around New Year. "jump": the last week of December and the second
+   * week of January. "double": the week around New Year and the one two weeks earlier,
+   * as double issues 2/3 and 4/5 cover them (checked for 2025/26 and 2026/27).
+   */
+  winterPattern: "jump" | "double";
   sourceUrl: string;
   aliases: string[];
 }
@@ -22,6 +28,7 @@ export const WEEKLY_MAGAZINES: MagazineInfo[] = [
     displayName: "Weekly Shonen Jump",
     publisher: "Shueisha",
     releaseWeekday: 1,
+    winterPattern: "jump",
     sourceUrl: "https://www.shonenjump.com/j/weeklyshonenjump/",
     aliases: [
       "weekly shonen jump",
@@ -37,6 +44,7 @@ export const WEEKLY_MAGAZINES: MagazineInfo[] = [
     displayName: "Weekly Young Jump",
     publisher: "Shueisha",
     releaseWeekday: 4,
+    winterPattern: "jump",
     sourceUrl: "https://youngjump.jp/",
     aliases: [
       "weekly young jump",
@@ -50,6 +58,7 @@ export const WEEKLY_MAGAZINES: MagazineInfo[] = [
     displayName: "Weekly Shonen Magazine",
     publisher: "Kodansha",
     releaseWeekday: 3,
+    winterPattern: "double",
     sourceUrl: "https://shonenmagazine.com/smaga/",
     aliases: [
       "weekly shonen magazine",
@@ -64,6 +73,7 @@ export const WEEKLY_MAGAZINES: MagazineInfo[] = [
     displayName: "Weekly Young Magazine",
     publisher: "Kodansha",
     releaseWeekday: 1,
+    winterPattern: "double",
     sourceUrl: "https://magazine.yanmaga.jp/",
     aliases: [
       "weekly young magazine",
@@ -77,6 +87,7 @@ export const WEEKLY_MAGAZINES: MagazineInfo[] = [
     displayName: "Weekly Morning",
     publisher: "Kodansha",
     releaseWeekday: 4,
+    winterPattern: "double",
     sourceUrl: "https://morning.kodansha.co.jp/",
     aliases: [
       "weekly morning",
@@ -92,6 +103,7 @@ export const WEEKLY_MAGAZINES: MagazineInfo[] = [
     displayName: "Weekly Shonen Sunday",
     publisher: "Shogakukan",
     releaseWeekday: 3,
+    winterPattern: "double",
     sourceUrl: "https://websunday.net/",
     aliases: [
       "weekly shonen sunday",
@@ -106,6 +118,7 @@ export const WEEKLY_MAGAZINES: MagazineInfo[] = [
     displayName: "Big Comic Spirits",
     publisher: "Shogakukan",
     releaseWeekday: 1,
+    winterPattern: "jump",
     sourceUrl: "https://bigcomicbros.net/magazines/spirits/",
     aliases: [
       "big comic spirits",
@@ -120,6 +133,7 @@ export const WEEKLY_MAGAZINES: MagazineInfo[] = [
     displayName: "Weekly Shonen Champion",
     publisher: "Akita Shoten",
     releaseWeekday: 4,
+    winterPattern: "double",
     sourceUrl: "https://www.akitashoten.co.jp/w-champion",
     aliases: [
       "weekly shonen champion",
@@ -232,6 +246,7 @@ export function getActiveMagazineBreak(
 
   const nowMs = now.getTime();
   const baseYear = now.getUTCFullYear();
+  const isJump = mag.winterPattern === "jump";
 
   for (const year of [baseYear - 1, baseYear, baseYear + 1]) {
     const definitions: Array<{
@@ -246,18 +261,27 @@ export function getActiveMagazineBreak(
         slug: "year-end",
         eventYear: year,
         label: "Weihnachts-/Jahresendpause",
-        startMs: Date.UTC(year, 11, 25, 0, 0, 0, 0),
-        endMs: Date.UTC(year, 11, 31, 0, 0, 0, 0),
+        startMs: Date.UTC(year, 11, isJump ? 25 : 29),
+        endMs: Date.UTC(year, 11, isJump ? 31 : 35),
         activateDaysBefore: 5,
       },
-      {
-        slug: "new-year",
-        eventYear: year,
-        label: "Neujahrspause",
-        startMs: Date.UTC(year, 0, 9, 0, 0, 0, 0),
-        endMs: Date.UTC(year, 0, 15, 0, 0, 0, 0),
-        activateDaysBefore: 4,
-      },
+      isJump
+        ? {
+            slug: "new-year",
+            eventYear: year,
+            label: "Neujahrspause",
+            startMs: Date.UTC(year, 0, 9),
+            endMs: Date.UTC(year, 0, 15),
+            activateDaysBefore: 4,
+          }
+        : {
+            slug: "mid-december",
+            eventYear: year,
+            label: "Pause vor Weihnachten",
+            startMs: Date.UTC(year, 11, 15),
+            endMs: Date.UTC(year, 11, 21),
+            activateDaysBefore: 5,
+          },
       {
         slug: "golden-week",
         eventYear: year,

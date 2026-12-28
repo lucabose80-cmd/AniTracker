@@ -1,5 +1,3 @@
-import type { ExternalLinkItem } from "./types";
-
 const INDEFINITE_PAUSE_UNTIL = "9999-12-31T23:59:59.999Z";
 
 export interface ParsedFeedItem {
@@ -413,8 +411,8 @@ export function extractBreakSignalFromArticle(
   let reasonDe = isHealth
     ? "Pause gemeldet (Krankheit / Gesundheit)"
     : isDelay
-    ? "Verschiebung gemeldet (ANN)"
-    : "Pause / Hiatus gemeldet (ANN)";
+    ? "Verschiebung gemeldet"
+    : "Pause / Hiatus gemeldet";
 
   if (suggestedPausedUntil !== INDEFINITE_PAUSE_UNTIL) {
     reasonDe = `${reasonDe} · Rückkehr um ${formatDayMonthDe(
@@ -428,20 +426,6 @@ export function extractBreakSignalFromArticle(
     suggestedPausedUntil,
     confidence: explicitDurationOrDate || hasTitleBreak ? "high" : "medium",
   };
-}
-
-export function extractMangaPlusTitleId(
-  externalLinks?: ExternalLinkItem[] | null
-): string | null {
-  if (!Array.isArray(externalLinks)) return null;
-  for (const link of externalLinks) {
-    const url = link?.url || "";
-    const match = /mangaplus\.shueisha\.co\.jp\/titles\/(\d+)/i.exec(url);
-    if (match?.[1]) {
-      return match[1];
-    }
-  }
-  return null;
 }
 
 export interface AiringSlot {
@@ -492,125 +476,44 @@ export function detectAiringGapBreak(
   };
 }
 
-interface RawMangaPlusChapter {
-  startTimeStamp?: number;
-  start_time_stamp?: number;
+export interface OverdueRelease {
+  lastReleaseDate: string;
+  daysSince: number;
+  usualGapDays: number;
 }
 
-interface RawMangaPlusChapterGroup {
-  firstChapterList?: RawMangaPlusChapter[];
-  first_chapter_list?: RawMangaPlusChapter[];
-  lastChapterList?: RawMangaPlusChapter[];
-  last_chapter_list?: RawMangaPlusChapter[];
-}
+/**
+ * Notices when a series that appears regularly has stopped, whatever the magazine.
+ * Irregular series and translations that lag far behind return null.
+ */
+export function detectOverdueRelease(
+  releaseDates: string[],
+  nowMs: number
+): OverdueRelease | null {
+  const days = [...new Set(releaseDates)]
+    .map((date) => Date.parse(`${date}T00:00:00Z`))
+    .filter((ms) => Number.isFinite(ms) && ms <= nowMs)
+    .sort((a, b) => b - a)
+    .slice(0, 10);
+  if (days.length < 6) return null;
 
-interface RawMangaPlusDetail {
-  success?: {
-    titleDetailView?: {
-      nextTimeStamp?: number;
-      next_time_stamp?: number;
-      nonAppearanceInfo?: string;
-      non_appearance_info?: string;
-      firstChapterList?: RawMangaPlusChapter[];
-      first_chapter_list?: RawMangaPlusChapter[];
-      lastChapterList?: RawMangaPlusChapter[];
-      last_chapter_list?: RawMangaPlusChapter[];
-      chapterListGroup?: RawMangaPlusChapterGroup[];
-      chapter_list_group?: RawMangaPlusChapterGroup[];
-    };
-  };
-}
+  const gaps = days.slice(1).map((ms, i) => (days[i] - ms) / 86400000);
+  const usualGapDays = [...gaps].sort((a, b) => a - b)[Math.floor(gaps.length / 2)];
+  if (usualGapDays < 5 || usualGapDays > 35) return null;
 
-export function detectMangaPlusBreak(
-  detailJson: unknown,
-  nowMs: number = Date.now()
-): {
-  nextReleaseSec: number;
-  pausedUntilIso: string;
-  reason: string;
-  eventKey: string;
-} | null {
-  const view = (detailJson as RawMangaPlusDetail | null)?.success
-    ?.titleDetailView;
-  if (!view) return null;
+  const regular = gaps.filter(
+    (gap) => gap >= usualGapDays * 0.6 && gap <= usualGapDays * 1.5
+  ).length;
+  if (regular / gaps.length < 0.6) return null;
 
-  const nextSec = view.nextTimeStamp ?? view.next_time_stamp;
-  if (typeof nextSec !== "number" || !Number.isFinite(nextSec) || nextSec <= 0) {
-    return null;
-  }
-
-  const nowSec = Math.floor(nowMs / 1000);
-  const diffDays = (nextSec - nowSec) / 86400;
-  if (diffDays <= 1 || diffDays > 90) {
-    return null;
-  }
-
-  const nonAppearance = (
-    view.nonAppearanceInfo ??
-    view.non_appearance_info ??
-    ""
-  ).trim();
-
-  const chapterTimestamps: number[] = [];
-  const collect = (list?: RawMangaPlusChapter[]) => {
-    if (!Array.isArray(list)) return;
-    for (const ch of list) {
-      const ts = ch?.startTimeStamp ?? ch?.start_time_stamp;
-      if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
-        chapterTimestamps.push(ts);
-      }
-    }
-  };
-  collect(view.lastChapterList ?? view.last_chapter_list);
-  collect(view.firstChapterList ?? view.first_chapter_list);
-  const groups = view.chapterListGroup ?? view.chapter_list_group;
-  if (Array.isArray(groups)) {
-    for (const g of groups) {
-      collect(g.lastChapterList ?? g.last_chapter_list);
-      collect(g.firstChapterList ?? g.first_chapter_list);
-    }
-  }
-
-  const uniqueSorted = [...new Set(chapterTimestamps)].sort((a, b) => b - a);
-  // Measure from the latest chapter, so a break is also found while it is running
-  const latestPastSec = uniqueSorted.find((ts) => ts <= nowSec);
-  const gapDays =
-    latestPastSec !== undefined ? (nextSec - latestPastSec) / 86400 : diffDays;
-  if (Math.max(gapDays, diffDays) <= 10) {
-    return null;
-  }
-
-  let looksWeekly = false;
-  if (uniqueSorted.length >= 2) {
-    const latestGapDays = (uniqueSorted[0] - uniqueSorted[1]) / 86400;
-    looksWeekly = latestGapDays > 0 && latestGapDays <= 9.5;
-  }
-
-  const indicatesBreak =
-    /break|hiatus|suspend|delay|holiday|休載|休み/i.test(nonAppearance) ||
-    (nonAppearance.length > 0 &&
-      !/biweekly|monthly|every\s+(two|2)\s+weeks/i.test(nonAppearance));
-
-  if (!indicatesBreak && !looksWeekly) {
-    return null;
-  }
-
-  // Pause ends 24h before next chapter so release day itself fires normally
-  const pausedUntilDate = new Date((nextSec - 86400) * 1000);
-  const nextDateObj = new Date(nextSec * 1000);
-  const nextDayLabel = nextDateObj.toLocaleDateString("de-DE", {
-    day: "2-digit",
-    month: "2-digit",
-    timeZone: "UTC",
-  });
-  const dateKey = nextDateObj.toISOString().slice(0, 10);
+  const daysSince = Math.floor((nowMs - days[0]) / 86400000);
+  if (daysSince <= usualGapDays * 1.5 + 2) return null;
+  // Silent for ages: the translation was probably dropped
+  if (daysSince > Math.max(120, usualGapDays * 6)) return null;
 
   return {
-    nextReleaseSec: nextSec,
-    pausedUntilIso: pausedUntilDate.toISOString(),
-    reason: nonAppearance
-      ? `MANGA Plus: Nächstes Kapitel am ${nextDayLabel} (${nonAppearance.slice(0, 60)})`
-      : `MANGA Plus: Nächstes Kapitel am ${nextDayLabel}`,
-    eventKey: `mangaplus-next-${dateKey}`,
+    lastReleaseDate: new Date(days[0]).toISOString().slice(0, 10),
+    daysSince,
+    usualGapDays: Math.round(usualGapDays),
   };
 }

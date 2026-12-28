@@ -2,7 +2,7 @@
  * Bump when detection changes: server and app then ignore the cooldown once, so
  * running breaks show up right after an update.
  */
-export const BREAK_ENGINE_VERSION = 2;
+export const BREAK_ENGINE_VERSION = 3;
 
 export interface ExternalLinkItem {
   site?: string | null;
@@ -19,7 +19,11 @@ export type PauseSource =
 
 export type BreakSuggestionSource =
   | "ann_rss"
-  | "comic_natalie_rss"
+  | "comic_natalie_rss" // no longer queried, may still be stored
+  | "myanimelist_rss"
+  | "crunchyroll_rss"
+  | "anime_corner_rss"
+  | "mangaupdates_releases"
   | "mangaupdates_status"
   | "mangaplus"
   | "anilist_schedule";
@@ -73,6 +77,11 @@ export interface WorkBreakMetadata {
   magazine_id?: string | null;
   /** Alle von MangaUpdates gemeldeten Magazine (fehlt bei älteren Cache-Einträgen) */
   publications_raw?: string[];
+  /** Ob der Titel bei MangaUpdates exakt gefunden wurde (fehlt bei älteren Einträgen) */
+  title_matched?: boolean;
+  /** Erscheinungstage der letzten Kapitel laut MangaUpdates, neueste zuerst */
+  release_dates?: string[];
+  releases_checked_at?: string;
   mu_series_id?: number | null;
   mu_url?: string | null;
   mu_status?: string | null;
@@ -88,7 +97,9 @@ export interface BreakSyncSummary {
   suggestionsAdded: number;
   suggestionsTotal: number;
   muLookups: number;
-  mangaPlusChecked: number;
+  /** Manga, die wegen des Zeitlimits erst im nächsten Lauf geprüft werden */
+  muBacklog: number;
+  releaseChecks: number;
   newsItemsScanned: number;
   /** Quellen, die in diesem Lauf nicht lesbar waren, z. B. "ann_rss: HTTP 403" */
   sourceErrors?: string[];
