@@ -25,6 +25,7 @@ import {
   CalendarOverride,
   computeWorkReleaseInfo,
   formatPauseStatusLabel,
+  computeRhythmPause,
   getCalendarOverrideForWork,
 } from "@/lib/db/calendar";
 import { auth } from "@/lib/firebase";
@@ -43,10 +44,11 @@ import {
   WorkPauseRecord,
   getPausedWorksMap,
   pauseWorkForWeeks,
-  unpauseWork,
+  pauseWorkUntil,
 } from "@/lib/db/pauses";
 import {
-  dismissAutoPauseGlobally,
+  liftPauseAndAskAgain,
+  openBreakReviewModal,
   openExternalSourceUrl,
 } from "@/lib/db/breaks";
 import { WorkSettingsModal } from "@/components/ui/WorkSettingsModal";
@@ -316,6 +318,21 @@ export function WorkDetailClient({ workId }: { workId: string }) {
     isAnime: work?.type === "ANIME",
     watchMode,
   });
+
+  const rhythmPauses = useMemo(() => {
+    const base = { media: work, override: workOverride, nowMs };
+    return {
+      1: computeRhythmPause({ ...base, releases: 1 }),
+      2: computeRhythmPause({ ...base, releases: 2 }),
+    };
+  }, [work, workOverride, nowMs]);
+
+  const pauseButtonLabel = (count: 1 | 2) => {
+    if (!rhythmPauses[count]) return `Global: ${count} Wo. Pause`;
+    const unit =
+      work?.type === "MANGA" ? "Kapitel" : count === 1 ? "Folge" : "Folgen";
+    return `Global: ${count} ${unit} Pause`;
+  };
 
   const releaseInfo = useMemo(() => {
     if (!work) return null;
@@ -640,12 +657,9 @@ export function WorkDetailClient({ workId }: { workId: string }) {
     }
     setIsSaving(true);
     try {
+      let asked = false;
       if (isWorkPaused) {
-        if (pauseRecord?.auto && pauseRecord?.event_key) {
-          await dismissAutoPauseGlobally(id, pauseRecord.event_key);
-        } else {
-          await unpauseWork(id);
-        }
+        asked = await liftPauseAndAskAgain(id, work);
         setPauseRecord(null);
         setIsWorkPaused(false);
         setPausedUntilIso("");
@@ -655,6 +669,7 @@ export function WorkDetailClient({ workId }: { workId: string }) {
         setUserWorkStatus("CURRENT");
       }
       toast.success("Pause aufgehoben!");
+      if (asked) openBreakReviewModal(id);
     } catch (err) {
       console.error(err);
       toast.error("Fehler beim Entpausieren.");
@@ -663,7 +678,7 @@ export function WorkDetailClient({ workId }: { workId: string }) {
     }
   };
 
-  const handlePauseWork = async (weeks: number) => {
+  const handlePauseWork = async (count: 1 | 2) => {
     const user = auth?.currentUser;
     if (!user) {
       toast.info("Bitte erst einloggen!");
@@ -671,13 +686,19 @@ export function WorkDetailClient({ workId }: { workId: string }) {
     }
     setIsSaving(true);
     try {
-      await pauseWorkForWeeks(id, user.uid, weeks);
+      const rhythm = rhythmPauses[count];
+      if (rhythm) await pauseWorkUntil(id, user.uid, rhythm.untilIso);
+      else await pauseWorkForWeeks(id, user.uid, count);
       const pausedMap = await getPausedWorksMap();
       const rec = pausedMap[id] || null;
       setPauseRecord(rec);
       setPausedUntilIso(rec?.paused_until || "");
       setIsWorkPaused(true);
-      toast.success(`Werk global für ${weeks} Woche(n) pausiert.`);
+      toast.success(
+        rhythm
+          ? `${formatPauseStatusLabel(rhythm.untilIso)}, für alle Nutzer.`
+          : `Werk global für ${count} Woche(n) pausiert.`
+      );
     } catch (err) {
       console.error(err);
       toast.error("Fehler beim Pausieren.");
@@ -1132,7 +1153,7 @@ export function WorkDetailClient({ workId }: { workId: string }) {
                   className="flex-1 flex items-center justify-center gap-1.5 rounded-xl bg-surface-elevated border border-gray-800 hover:border-amber-500/40 text-gray-300 hover:text-amber-300 py-2.5 text-xs font-bold transition"
                 >
                   <PauseCircle size={15} />
-                  Global: 1 Wo. Pause
+                  {pauseButtonLabel(1)}
                 </button>
                 <button
                   type="button"
@@ -1141,7 +1162,7 @@ export function WorkDetailClient({ workId }: { workId: string }) {
                   className="flex-1 flex items-center justify-center gap-1.5 rounded-xl bg-surface-elevated border border-gray-800 hover:border-amber-500/40 text-gray-300 hover:text-amber-300 py-2.5 text-xs font-bold transition"
                 >
                   <PauseCircle size={15} />
-                  Global: 2 Wo. Pause
+                  {pauseButtonLabel(2)}
                 </button>
               </div>
             )

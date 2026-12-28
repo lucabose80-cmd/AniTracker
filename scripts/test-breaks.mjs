@@ -11,6 +11,10 @@ import {
   matchArticleToWork,
   parseRssItems,
 } from "../src/lib/breaks/parsers.ts";
+import {
+  buildLiftedPauseSuggestion,
+  withLiftedPauseSuggestion,
+} from "../src/lib/breaks/liftedPause.ts";
 
 test("resolveMagazineFromPublicationName resolves major JP weekly magazines across publishers", () => {
   assert.equal(
@@ -272,4 +276,40 @@ test("detectOverdueRelease reports stopped series and stays quiet on normal ones
   for (const dates of [biweekly, fortnightly, abandoned, stopped.slice(0, 4), []]) {
     assert.equal(detectOverdueRelease(dates, now), null);
   }
+});
+
+test("a lifted pause comes back as an open question that can restore it", () => {
+  const nowMs = Date.parse("2026-12-28T12:00:00Z");
+  const pause = {
+    work_id: "7",
+    paused: true,
+    paused_until: "2027-01-10T22:59:59.999Z",
+    reason: "Neujahrspause",
+    source: "auto_magazine",
+    auto: true,
+    event_key: "wsj-2027-01",
+  };
+  const first = buildLiftedPauseSuggestion({ workId: "7", pause, nowMs });
+  assert.equal(first.status, "pending");
+  assert.equal(first.suggested_paused_until, pause.paused_until);
+  assert.deepEqual(first.lifted_pause, pause);
+
+  const second = buildLiftedPauseSuggestion({ workId: "7", pause, nowMs: nowMs + 1 });
+  assert.notEqual(second.id, first.id);
+  const other = { ...first, id: "news-1", source: "ann_rss" };
+  assert.deepEqual(
+    withLiftedPauseSuggestion([first, other], second).map((item) => item.id),
+    [second.id, "news-1"]
+  );
+});
+
+test("an expired pause is not asked about again", () => {
+  assert.equal(
+    buildLiftedPauseSuggestion({
+      workId: "7",
+      pause: { paused: true, paused_until: "2026-12-01T00:00:00.000Z" },
+      nowMs: Date.parse("2026-12-28T12:00:00Z"),
+    }),
+    null
+  );
 });

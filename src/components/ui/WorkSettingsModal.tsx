@@ -14,6 +14,7 @@ import { auth } from "@/lib/firebase";
 import {
   CalendarOverride,
   clearManualMaxEpisode,
+  computeRhythmPause,
   computeWorkReleaseInfo,
   formatPauseStatusLabel,
   parseLocalDate,
@@ -24,11 +25,11 @@ import {
   INDEFINITE_PAUSE_UNTIL,
   WorkPauseRecord,
   getEndOfWeeksFromNow,
-  pauseWorkForWeeks,
   pauseWorkIndefinitely,
   pauseWorkUntil,
   unpauseWork,
 } from "@/lib/db/pauses";
+import { liftPauseAndAskAgain, openBreakReviewModal } from "@/lib/db/breaks";
 import { saveUserWork } from "@/lib/db/works";
 import { toast } from "@/lib/ui-feedback";
 import { AniListDate, AniListMedia } from "@/types/anilist";
@@ -326,6 +327,20 @@ function WorkSettingsModalContent({
     );
   }, [localPause]);
 
+  // Follows the saved schedule: unsaved edits in the "Takt" tab do not count yet
+  const quickPauses = useMemo(
+    () =>
+      ([1, 2, 4] as const).map((count) => ({
+        count,
+        rhythm: computeRhythmPause({
+          media: work as AniListMedia,
+          override,
+          releases: count,
+        }),
+      })),
+    [work, override]
+  );
+
   // Live preview of Dub staggered ending / schedule based on currently entered inputs
   const dubPreviewInfo = useMemo(() => {
     if (isManga || !userWork?.inLibrary) return null;
@@ -572,9 +587,11 @@ function WorkSettingsModalContent({
     if (isSaving) return;
     setIsSaving(true);
     try {
-      await Promise.all([
+      const [, asked] = await Promise.all([
         resetScheduleOverride(workId),
-        unpauseWork(workId).catch(() => {}),
+        isPauseActive
+          ? liftPauseAndAskAgain(workId, work).catch(() => false)
+          : unpauseWork(workId).catch(() => {}),
       ]);
       setEditorMode("ANILIST");
       setEditorFreqWeeks(1);
@@ -587,6 +604,7 @@ function WorkSettingsModalContent({
       });
       toast.success("Release-Takt & Pause auf AniList-Standard zurückgesetzt.");
       onClose();
+      if (asked) openBreakReviewModal(workId);
     } catch (err) {
       console.error("Failed to reset schedule:", err);
       toast.error("Fehler beim Zurücksetzen.");
@@ -596,22 +614,18 @@ function WorkSettingsModalContent({
   };
 
   const handleQuickPause = async (
-    mode: "1W" | "2W" | "4W" | "INDEFINITE" | "CUSTOM"
+    mode: 1 | 2 | 4 | "INDEFINITE" | "CUSTOM"
   ) => {
     const user = auth?.currentUser;
     if (!user || isSaving) return;
     setIsSaving(true);
     try {
       let untilIso = "";
-      if (mode === "1W") {
-        untilIso = getEndOfWeeksFromNow(1);
-        await pauseWorkForWeeks(workId, user.uid, 1);
-      } else if (mode === "2W") {
-        untilIso = getEndOfWeeksFromNow(2);
-        await pauseWorkForWeeks(workId, user.uid, 2);
-      } else if (mode === "4W") {
-        untilIso = getEndOfWeeksFromNow(4);
-        await pauseWorkForWeeks(workId, user.uid, 4);
+      if (typeof mode === "number") {
+        untilIso =
+          quickPauses.find((p) => p.count === mode)?.rhythm?.untilIso ||
+          getEndOfWeeksFromNow(mode);
+        await pauseWorkUntil(workId, user.uid, untilIso);
       } else if (mode === "INDEFINITE") {
         untilIso = INDEFINITE_PAUSE_UNTIL;
         await pauseWorkIndefinitely(workId, user.uid);
@@ -649,10 +663,12 @@ function WorkSettingsModalContent({
     if (isSaving) return;
     setIsSaving(true);
     try {
-      await unpauseWork(workId);
+      const asked = await liftPauseAndAskAgain(workId, work);
       setLocalPause(null);
       await emitSaved({ isPaused: false, pausedUntil: "" });
       toast.success("Pause aufgehoben.");
+      onClose();
+      if (asked) openBreakReviewModal(workId);
     } catch (err) {
       console.error("Failed to unpause work:", err);
       toast.error("Fehler beim Aufheben der Pause.");
@@ -1183,30 +1199,27 @@ function WorkSettingsModalContent({
                     Pausiert den globalen Release-Timer für alle Nutzer (z. B. bei Manga-Pause oder Hiatus). Für persönliche Dub-Aussetzer nutze den Tab „{unitPlural}“.
                   </p>
                   <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      disabled={isSaving}
-                      onClick={() => handleQuickPause("1W")}
-                      className="py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-200 text-xs font-semibold transition"
-                    >
-                      1 Woche Pause
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isSaving}
-                      onClick={() => handleQuickPause("2W")}
-                      className="py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-200 text-xs font-semibold transition"
-                    >
-                      2 Wochen Pause
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isSaving}
-                      onClick={() => handleQuickPause("4W")}
-                      className="py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-200 text-xs font-semibold transition"
-                    >
-                      4 Wochen Pause
-                    </button>
+                    {quickPauses.map(({ count, rhythm }) => (
+                      <button
+                        key={count}
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() => handleQuickPause(count)}
+                        className="py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-200 text-xs font-semibold transition"
+                      >
+                        {rhythm
+                          ? `${count} ${
+                              isManga ? "Kapitel" : count === 1 ? "Folge" : "Folgen"
+                            } aussetzen`
+                          : `${count} ${count === 1 ? "Woche" : "Wochen"} Pause`}
+                        {rhythm && (
+                          <span className="block text-[10px] font-normal text-amber-200/70">
+                            weiter am{" "}
+                            {format(new Date(rhythm.resumesAt * 1000), "dd.MM.")}
+                          </span>
+                        )}
+                      </button>
+                    ))}
                     <button
                       type="button"
                       disabled={isSaving}

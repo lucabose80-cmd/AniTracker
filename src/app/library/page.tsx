@@ -41,9 +41,9 @@ import {
 } from "@/lib/db/calendar";
 import {
   getPausedWorksMap,
-  unpauseWork,
   WorkPauseRecord,
 } from "@/lib/db/pauses";
+import { liftPauseAndAskAgain, openBreakReviewModal } from "@/lib/db/breaks";
 import { toast } from "@/lib/ui-feedback";
 
 type SortOption = "RECENT" | "TITLE" | "BEHIND";
@@ -823,13 +823,14 @@ export default function LibraryPage() {
 
   const handleQuickUnpauseItem = async (workId: string) => {
     try {
-      await unpauseWork(workId);
+      const asked = await liftPauseAndAskAgain(workId, aniListDetails[workId]);
       setPausedWorksMap((prev) => {
         const next = { ...prev };
         delete next[workId];
         return next;
       });
       toast.success("Pause aufgehoben.");
+      if (asked) openBreakReviewModal(workId);
     } catch (err) {
       console.error("Failed to unpause work:", err);
       toast.error("Fehler beim Aufheben der Pause.");

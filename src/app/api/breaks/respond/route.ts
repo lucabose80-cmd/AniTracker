@@ -1,9 +1,14 @@
 import { NextResponse } from "next/server";
 import { corsOptionsResponse, withCors } from "@/lib/cors";
 import { adminDb, verifyFirebaseIdToken } from "@/lib/firebase-admin";
+import {
+  buildLiftedPauseSuggestion,
+  withLiftedPauseSuggestion,
+} from "@/lib/breaks/liftedPause";
 import type {
   BreakDismissalsDoc,
   BreakSuggestionsDoc,
+  StoredPauseRecord,
 } from "@/lib/breaks/types";
 
 export const dynamic = "force-dynamic";
@@ -49,14 +54,22 @@ export async function POST(req: Request) {
 
     if (action === "dismiss_auto_pause") {
       const workId = sanitizeOptionalString(body.workId, 100);
-      const eventKey = sanitizeOptionalString(body.eventKey, 160);
       if (!workId) {
         return withCors(
           NextResponse.json({ error: "Missing workId" }, { status: 400 })
         );
       }
 
-      await adminDb.collection("work_pauses").doc(workId).delete();
+      const pauseRef = adminDb.collection("work_pauses").doc(workId);
+      const pauseSnap = await pauseRef.get();
+      const liftedPause = pauseSnap.exists
+        ? (pauseSnap.data() as StoredPauseRecord)
+        : null;
+      const eventKey =
+        sanitizeOptionalString(body.eventKey, 160) ||
+        (liftedPause?.auto ? liftedPause.event_key : undefined);
+
+      await pauseRef.delete();
 
       if (eventKey) {
         const dismissalsRef = adminDb
@@ -87,7 +100,40 @@ export async function POST(req: Request) {
         } satisfies BreakDismissalsDoc);
       }
 
-      return withCors(NextResponse.json({ ok: true, action, workId }));
+      let asked = false;
+      if (body.askAgain === true && liftedPause) {
+        const coverImage = sanitizeOptionalString(body.coverImage, 500);
+        const lifted = buildLiftedPauseSuggestion({
+          workId,
+          pause: liftedPause,
+          nowMs,
+          workTitle: sanitizeOptionalString(body.workTitle, 300),
+          workType:
+            body.workType === "ANIME" || body.workType === "MANGA"
+              ? body.workType
+              : undefined,
+          coverImage: coverImage?.startsWith("https://") ? coverImage : undefined,
+        });
+        if (lifted) {
+          const openRef = adminDb
+            .collection("app_config")
+            .doc("break_suggestions");
+          await adminDb.runTransaction(async (tx) => {
+            const openSnap = await tx.get(openRef);
+            const open = openSnap.exists
+              ? (openSnap.data() as BreakSuggestionsDoc)
+              : null;
+            tx.set(openRef, {
+              items: withLiftedPauseSuggestion(open?.items || [], lifted),
+              resolved_ids: open?.resolved_ids || {},
+              updated_at: nowIso,
+            } satisfies BreakSuggestionsDoc);
+          });
+          asked = true;
+        }
+      }
+
+      return withCors(NextResponse.json({ ok: true, action, workId, asked }));
     }
 
     if (action !== "confirm" && action !== "reject") {
@@ -146,7 +192,32 @@ export async function POST(req: Request) {
         target?.suggested_paused_until ||
         "9999-12-31T23:59:59.999Z";
 
-      const pausePayload: Record<string, unknown> = {
+      // Unchanged answer to a lifted pause: undo the lift, so that an automatic
+      // pause also ends automatically again
+      const restored =
+        target?.lifted_pause &&
+        pausedUntil === target.lifted_pause.paused_until
+          ? target.lifted_pause
+          : null;
+      if (restored?.event_key) {
+        const dismissalsRef = adminDb
+          .collection("app_config")
+          .doc("break_dismissals");
+        const dismissalsSnap = await dismissalsRef.get();
+        const keys = {
+          ...((dismissalsSnap.data() as BreakDismissalsDoc | undefined)?.keys ||
+            {}),
+        };
+        if (keys[`${workId}::${restored.event_key}`]) {
+          delete keys[`${workId}::${restored.event_key}`];
+          await dismissalsRef.set({
+            keys,
+            updated_at: nowIso,
+          } satisfies BreakDismissalsDoc);
+        }
+      }
+
+      const pausePayload: Record<string, unknown> = restored ? { ...restored } : {
         work_id: workId,
         paused: true,
         paused_until: pausedUntil,
@@ -156,7 +227,7 @@ export async function POST(req: Request) {
         source_label: target?.source_label || "Community",
         detected_at: target?.detected_at || nowIso,
       };
-      if (target?.source_url) {
+      if (!restored && target?.source_url) {
         pausePayload.source_url = target.source_url;
       }
 

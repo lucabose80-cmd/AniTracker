@@ -18,7 +18,12 @@ import {
   INDEFINITE_PAUSE_UNTIL,
   WorkPauseRecord,
 } from "@/lib/db/pauses";
-import { formatPauseStatusLabel } from "@/lib/db/calendar";
+import {
+  computeRhythmPause,
+  formatPauseStatusLabel,
+  getCalendarOverrides,
+  type CalendarOverride,
+} from "@/lib/db/calendar";
 import {
   buildAutoPauseSeenKey,
   dismissAutoPauseGlobally,
@@ -53,6 +58,8 @@ type BreakReviewEntry =
       source_label: string;
       source_url: string;
       suggestion: BreakSuggestionItem;
+      /** End of a pause that skips one or two releases, if the rhythm is known */
+      rhythmUntil?: { one: string; two: string };
     }
   | {
       entryKind: "auto_notice";
@@ -102,7 +109,7 @@ export function BreakReviewModal() {
   const disposedRef = useRef(false);
 
   const loadQueueForUser = useCallback(
-    async (uid: string, forceShow: boolean = false) => {
+    async (uid: string, forceShow: boolean = false, focusWorkId?: string) => {
       if (isNativeOffline()) return;
       if (typeof navigator !== "undefined" && navigator.onLine === false) {
         return;
@@ -144,9 +151,37 @@ export function BreakReviewModal() {
           const pendingForUser = rawSuggestions.filter(
             (item) =>
               item.status === "pending" &&
-              followedSet.has(item.work_id) &&
+              (followedSet.has(item.work_id) || item.work_id === focusWorkId) &&
               item.suggested_paused_until > nowIso
           );
+          if (focusWorkId) {
+            pendingForUser.sort(
+              (a, b) =>
+                Number(b.work_id === focusWorkId) -
+                Number(a.work_id === focusWorkId)
+            );
+          }
+
+          const [suggestedMedia, overrides] =
+            pendingForUser.length > 0
+              ? await Promise.all([
+                  fetchAniListBatch(
+                    pendingForUser.map((item) => Number(item.work_id))
+                  ).catch(() => []),
+                  getCalendarOverrides(),
+                ])
+              : [[], {} as Record<string, CalendarOverride>];
+          const getRhythmUntil = (workId: string) => {
+            const base = {
+              media: suggestedMedia.find((m) => String(m.id) === workId),
+              override: overrides[workId],
+            };
+            const one = computeRhythmPause({ ...base, releases: 1 });
+            const two = computeRhythmPause({ ...base, releases: 2 });
+            return one && two
+              ? { one: one.untilIso, two: two.untilIso }
+              : undefined;
+          };
 
           for (const item of pendingForUser) {
             entries.push({
@@ -162,6 +197,7 @@ export function BreakReviewModal() {
               source_label: item.source_label,
               source_url: item.source_url,
               suggestion: item,
+              rhythmUntil: getRhythmUntil(item.work_id),
             });
           }
 
@@ -293,12 +329,13 @@ export function BreakReviewModal() {
       loadQueueForUser(currentUser.uid, false).catch(() => {});
     });
 
-    const onOpenManual = () => {
+    const onOpenManual = (e: Event) => {
+      const focusWorkId = (e as CustomEvent<{ workId?: string }>).detail?.workId;
       breakModalDismissedInSession = false;
       setHiddenForSession(false);
       const user = auth?.currentUser;
       if (user) {
-        loadQueueForUser(user.uid, true).catch(() => {});
+        loadQueueForUser(user.uid, true, focusWorkId).catch(() => {});
       }
     };
 
@@ -401,6 +438,17 @@ export function BreakReviewModal() {
         pausedUntilIso: chosenUntil,
         reason: entry.reason,
       });
+      const restored = entry.suggestion.lifted_pause;
+      if (restored?.auto && restored.paused_until === chosenUntil) {
+        // Already answered here, so do not announce it as a new automatic pause
+        markAutoPauseSeen(
+          buildAutoPauseSeenKey({
+            work_id: entry.work_id,
+            event_key: restored.event_key,
+            paused_until: restored.paused_until,
+          })
+        );
+      }
       toast.success(`Pause für "${entry.work_title}" eingetragen.`);
       removeCurrentFromQueue(entry.key);
       syncAfterPauseChange(auth?.currentUser?.uid);
@@ -425,7 +473,11 @@ export function BreakReviewModal() {
         action: "reject",
         suggestionId: entry.suggestion.id,
       });
-      toast.info(`Hinweis für "${entry.work_title}" verworfen.`);
+      toast.info(
+        entry.suggestion.source === "lifted_pause"
+          ? `"${entry.work_title}" läuft normal weiter.`
+          : `Hinweis für "${entry.work_title}" verworfen.`
+      );
       removeCurrentFromQueue(entry.key);
     } catch (err) {
       toast.error(
@@ -487,6 +539,12 @@ export function BreakReviewModal() {
   }
 
   const activeChoice = durationChoiceByKey[currentItem.key] || "suggested";
+  const isLiftedPause =
+    currentItem.entryKind === "suggestion" &&
+    currentItem.suggestion.source === "lifted_pause";
+  const rhythmUntil =
+    currentItem.entryKind === "suggestion" ? currentItem.rhythmUntil : undefined;
+  const isMangaItem = currentItem.work_type === "MANGA";
   const effectiveUntil =
     selectedUntilByKey[currentItem.key] || currentItem.paused_until;
 
@@ -516,7 +574,9 @@ export function BreakReviewModal() {
             ) : (
               <PauseCircle size={11} />
             )}
-            {currentItem.entryKind === "suggestion"
+            {isLiftedPause
+              ? "Pause aufgehoben · Stimmt das?"
+              : currentItem.entryKind === "suggestion"
               ? "Vermutete Pause · Prüfen"
               : "Automatisch pausiert"}
           </span>
@@ -582,9 +642,26 @@ export function BreakReviewModal() {
             <div className="grid grid-cols-4 gap-1.5">
               {(
                 [
-                  { id: "suggested", label: "Vorschlag" },
-                  { id: "1w", label: "1 Woche" },
-                  { id: "2w", label: "2 Wochen" },
+                  {
+                    id: "suggested",
+                    label: isLiftedPause ? "Wie vorher" : "Vorschlag",
+                  },
+                  {
+                    id: "1w",
+                    label: !rhythmUntil
+                      ? "1 Woche"
+                      : isMangaItem
+                        ? "1 Kapitel"
+                        : "1 Folge",
+                  },
+                  {
+                    id: "2w",
+                    label: !rhythmUntil
+                      ? "2 Wochen"
+                      : isMangaItem
+                        ? "2 Kapitel"
+                        : "2 Folgen",
+                  },
                   { id: "indef", label: "Hiatus" },
                 ] as const
               ).map((opt) => {
@@ -596,9 +673,10 @@ export function BreakReviewModal() {
                     disabled={isSubmitting}
                     onClick={() => {
                       let nextUntil = currentItem.paused_until;
-                      if (opt.id === "1w") nextUntil = getEndOfWeeksFromNow(1);
+                      if (opt.id === "1w")
+                        nextUntil = rhythmUntil?.one || getEndOfWeeksFromNow(1);
                       else if (opt.id === "2w")
-                        nextUntil = getEndOfWeeksFromNow(2);
+                        nextUntil = rhythmUntil?.two || getEndOfWeeksFromNow(2);
                       else if (opt.id === "indef")
                         nextUntil = INDEFINITE_PAUSE_UNTIL;
                       setDurationChoiceByKey((prev) => ({
@@ -628,7 +706,9 @@ export function BreakReviewModal() {
           id={descId}
           className="mt-3 text-[11px] leading-relaxed text-gray-400"
         >
-          {currentItem.entryKind === "suggestion"
+          {isLiftedPause
+            ? "Diese Pause wurde aufgehoben. War das ein Versehen, trägst du sie hier für alle Nutzer wieder ein."
+            : currentItem.entryKind === "suggestion"
             ? "Eine Bestätigung trägt die Pause global für alle Nutzer ein (Kalender, Widgets & Benachrichtigungen passen sich automatisch an)."
             : "Diese Pause wurde automatisch erkannt und für deine Release-Pläne eingetragen."}
         </p>
@@ -646,7 +726,9 @@ export function BreakReviewModal() {
                 <CheckCircle2 size={16} />
                 {isSubmitting
                   ? "Speichert..."
-                  : "Ja, Pause für alle eintragen"}
+                  : isLiftedPause
+                    ? "Pause wieder eintragen"
+                    : "Ja, Pause für alle eintragen"}
               </button>
               <button
                 type="button"
@@ -655,7 +737,9 @@ export function BreakReviewModal() {
                 className="flex w-full items-center justify-center gap-1.5 rounded-2xl border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 px-4 py-2 text-xs font-bold text-rose-200 transition disabled:opacity-50"
               >
                 <XCircle size={14} />
-                Stimmt nicht (Ignorieren)
+                {isLiftedPause
+                  ? "Passt so, keine Pause"
+                  : "Stimmt nicht (Ignorieren)"}
               </button>
             </>
           ) : (

@@ -14,11 +14,10 @@ import {
 } from "@/lib/db/calendar";
 import {
   getPausedWorksMap,
-  unpauseWork,
   WorkPauseRecord,
 } from "@/lib/db/pauses";
 import {
-  dismissAutoPauseGlobally,
+  liftPauseAndAskAgain,
   getBreakSuggestionsDoc,
   openBreakReviewModal,
   openExternalSourceUrl,
@@ -329,14 +328,10 @@ export default function CalendarPage() {
     if (isSavingModal) return;
     setIsSavingModal(true);
     try {
-      const existingPause = pausedWorksMap[workId];
-      if (existingPause?.auto && existingPause.event_key) {
-        await dismissAutoPauseGlobally(workId, existingPause.event_key);
-      } else {
-        await unpauseWork(workId);
-      }
+      const asked = await liftPauseAndAskAgain(workId, allMediaById[workId]);
       await loadData();
       toast.success("Pause aufgehoben.");
+      if (asked) openBreakReviewModal(workId);
     } catch (err) {
       console.error("Failed to unpause work:", err);
       toast.error("Fehler beim Aufheben der Pause.");
@@ -535,7 +530,7 @@ export default function CalendarPage() {
               </div>
               <button
                 type="button"
-                onClick={openBreakReviewModal}
+                onClick={() => openBreakReviewModal()}
                 className="shrink-0 px-3 py-1.5 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-bold transition"
               >
                 Prüfen
