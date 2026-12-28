@@ -45,6 +45,7 @@ import {
 } from "@/lib/db/calendar";
 import { getPausedWorksMap } from "@/lib/db/pauses";
 import {
+  applyOtaUpdateNow,
   checkOtaUpdate,
   getInstalledOtaInfo,
   runNativeConnectionDiagnostics,
@@ -152,6 +153,8 @@ export default function ProfilePage() {
   const [otaChecking, setOtaChecking] = useState(false);
   const [otaStatusText, setOtaStatusText] = useState<string | null>(null);
   const [otaStatusError, setOtaStatusError] = useState(false);
+  const [readyOtaBundleId, setReadyOtaBundleId] = useState<string | null>(null);
+  const [otaApplying, setOtaApplying] = useState(false);
   const [diagChecking, setDiagChecking] = useState(false);
   const [diagText, setDiagText] = useState<string | null>(null);
   const [localNotifStatus, setLocalNotifStatus] =
@@ -358,6 +361,12 @@ export default function ProfilePage() {
         checkOtaUpdate({ silent: false }),
       ]);
 
+      setReadyOtaBundleId(
+        otaResult.status === "fulfilled" && otaResult.value.status === "updated"
+          ? otaResult.value.bundleId ?? null
+          : null
+      );
+
       const apkUpdate =
         apkResult.status === "fulfilled" ? apkResult.value : null;
 
@@ -429,6 +438,21 @@ export default function ProfilePage() {
       toast.error(msg);
     } finally {
       setOtaChecking(false);
+    }
+  };
+
+  const handleApplyReadyOta = async () => {
+    if (!readyOtaBundleId || otaApplying) return;
+    setOtaApplying(true);
+    try {
+      // Reloads the app into the downloaded bundle
+      await applyOtaUpdateNow(readyOtaBundleId);
+    } catch (err) {
+      console.error("Applying OTA update failed:", err);
+      toast.error(
+        "Update konnte nicht geladen werden. Bitte die App ganz schließen und neu öffnen."
+      );
+      setOtaApplying(false);
     }
   };
 
@@ -1329,6 +1353,20 @@ export default function ProfilePage() {
             >
               {otaStatusText}
             </p>
+          )}
+          {readyOtaBundleId && (
+            <button
+              type="button"
+              onClick={handleApplyReadyOta}
+              disabled={otaApplying}
+              className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-xl bg-accent hover:bg-accent-hover px-3 py-2.5 text-xs font-bold text-white transition disabled:opacity-60"
+            >
+              <RefreshCw
+                size={14}
+                className={otaApplying ? "animate-spin" : ""}
+              />
+              {otaApplying ? "Lädt neu..." : "Jetzt neu laden"}
+            </button>
           )}
           {apkUpdateInfo && (
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-accent-border bg-accent-soft/60 px-3 py-2.5">
