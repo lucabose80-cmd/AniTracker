@@ -74,6 +74,11 @@ let breakModalDismissedInSession = false;
 let cachedBreakQueue: BreakReviewEntry[] = [];
 let cachedQueueUid: string | null = null;
 let staleSyncTriggeredInSession = false;
+let breakModalDismissedAtMs = 0;
+let lastQueueLoadMs = 0;
+
+const RESUME_RELOAD_INTERVAL_MS = 10 * 60 * 1000;
+const DISMISSED_REMINDER_MS = 12 * 60 * 60 * 1000;
 
 export function BreakReviewModal() {
   const isUpdateModalOpen = useAppStore((s) => s.isUpdateModalOpen);
@@ -103,6 +108,7 @@ export function BreakReviewModal() {
         return;
       }
 
+      lastQueueLoadMs = Date.now();
       try {
         const nowIso = new Date().toISOString();
         const [userWorks, suggestionsDoc, pausedMap] = await Promise.all([
@@ -296,11 +302,32 @@ export function BreakReviewModal() {
       }
     };
 
+    // An installed app often stays alive for days and is only resumed, so checking
+    // once at startup would miss every break found since then.
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "visible") return;
+      const user = auth?.currentUser;
+      if (!user) return;
+      const nowMs = Date.now();
+      if (nowMs - lastQueueLoadMs < RESUME_RELOAD_INTERVAL_MS) return;
+      if (breakModalDismissedInSession) {
+        if (nowMs - breakModalDismissedAtMs < DISMISSED_REMINDER_MS) return;
+        breakModalDismissedInSession = false;
+        setHiddenForSession(false);
+      } else if (cachedBreakQueue.length > 0) {
+        return; // the dialog is already open
+      }
+      staleSyncTriggeredInSession = false;
+      loadQueueForUser(user.uid, false).catch(() => {});
+    };
+
     window.addEventListener(OPEN_BREAK_REVIEW_EVENT, onOpenManual);
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
       disposedRef.current = true;
       window.removeEventListener(OPEN_BREAK_REVIEW_EVENT, onOpenManual);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       unsubscribe();
     };
   }, [loadQueueForUser]);
@@ -442,6 +469,7 @@ export function BreakReviewModal() {
   const handleRemindLater = () => {
     if (isSubmitting) return;
     breakModalDismissedInSession = true;
+    breakModalDismissedAtMs = Date.now();
     setHiddenForSession(true);
     const dialog = dialogRef.current;
     if (dialog?.open) {

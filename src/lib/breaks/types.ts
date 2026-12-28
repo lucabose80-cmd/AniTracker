@@ -65,6 +65,8 @@ export interface WorkBreakMetadata {
   work_id: string;
   magazine_raw?: string | null;
   magazine_id?: string | null;
+  /** Alle von MangaUpdates gemeldeten Magazine (fehlt bei älteren Cache-Einträgen) */
+  publications_raw?: string[];
   mu_series_id?: number | null;
   mu_url?: string | null;
   mu_status?: string | null;
@@ -82,6 +84,8 @@ export interface BreakSyncSummary {
   muLookups: number;
   mangaPlusChecked: number;
   newsItemsScanned: number;
+  /** Quellen, die in diesem Lauf nicht lesbar waren, z. B. "ann_rss: HTTP 403" */
+  sourceErrors?: string[];
   geminiUsed: number;
   durationMs: number;
   syncedAt: string;
