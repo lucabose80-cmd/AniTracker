@@ -350,6 +350,7 @@ export const SEARCH_WORKS = `
           extraLarge
           large
         }
+        type
         format
         status
         episodes
