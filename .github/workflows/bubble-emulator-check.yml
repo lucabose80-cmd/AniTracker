@@ -24,11 +24,13 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          export ANDROID_AVD_HOME=$HOME/.android/avd; mkdir -p $ANDROID_AVD_HOME
           SDK=$ANDROID_HOME; IMG="system-images;android-${{ matrix.api }};google_apis;x86_64"
           yes | $SDK/cmdline-tools/latest/bin/sdkmanager "emulator" "platform-tools" "$IMG" >/dev/null
           echo no | $SDK/cmdline-tools/latest/bin/avdmanager create avd -n t -k "$IMG" -d pixel_5
           nohup $SDK/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot >emu.log 2>&1 &
-          timeout 400 $SDK/platform-tools/adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          sleep 15; cat emu.log; pgrep -f qemu >/dev/null || exit 1
+          timeout 240 $SDK/platform-tools/adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done' || { tail -40 emu.log; exit 1; }
       - name: Walk through
         run: PATH=$ANDROID_HOME/platform-tools:$PATH bash scripts/tmp-bubble-check.sh
       - uses: actions/upload-artifact@v4
