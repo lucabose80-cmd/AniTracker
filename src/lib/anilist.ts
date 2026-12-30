@@ -609,7 +609,12 @@ export interface AniListAiring {
   airingAt: number;
 }
 
-/** Sendetermine der Werke im Zeitraum (Unix-Sekunden) oder null, wenn AniList nicht antwortet. */
+const LAST_AIRINGS_CACHE_KEY = "anilist:last_airings";
+
+/**
+ * Sendetermine der Werke im Zeitraum (Unix-Sekunden). Antwortet AniList nicht, liefert
+ * die App die zuletzt gespeicherten Termine; ohne gespeicherte Termine null.
+ */
 export async function fetchAniListAirings(
   ids: number[],
   fromSec: number,
@@ -634,9 +639,12 @@ export async function fetchAniListAirings(
       airings.push(...(data?.Page?.airingSchedules || []));
       if (!data?.Page?.pageInfo?.hasNextPage) break;
     }
+    if (!isNativeOffline()) {
+      setNativeCachedQuery(LAST_AIRINGS_CACHE_KEY, airings);
+    }
     return airings;
   } catch (err) {
     console.warn("AniList airing schedule fetch error", err);
-    return null;
+    return getNativeCachedQuery<AniListAiring[]>(LAST_AIRINGS_CACHE_KEY);
   }
 }
