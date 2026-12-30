@@ -7,6 +7,7 @@ import { SplashScreen } from "@/components/ui/SplashScreen";
 import { ServiceWorkerManager } from "@/components/ServiceWorkerManager";
 import { NativeAppManager } from "@/components/NativeAppManager";
 import { BreakReviewModal } from "@/components/BreakReviewModal";
+import { ApkPromptModal } from "@/components/ApkPromptModal";
 import { OfflineBanner } from "@/components/ui/OfflineBanner";
 import { ScrollToTop } from "@/components/ui/ScrollToTop";
 import { FeedbackOverlay } from "@/components/ui/FeedbackOverlay";
@@ -37,6 +38,7 @@ export function AppChrome({ children }: { children: React.ReactNode }) {
       <ServiceWorkerManager />
       <NativeAppManager />
       <BreakReviewModal />
+      <ApkPromptModal />
     </SplashScreen>
   );
 }
