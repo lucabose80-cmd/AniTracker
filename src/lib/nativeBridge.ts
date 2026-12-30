@@ -129,6 +129,14 @@ export async function checkOtaUpdate(options?: {
     };
   }
 
+  // A test APK would otherwise replace its own new features with the live version.
+  if (process.env.NEXT_PUBLIC_PREVIEW_BUILD === "true") {
+    return {
+      status: "up-to-date",
+      message: "Testversion: Updates kommen erst wieder mit der nächsten normalen APK.",
+    };
+  }
+
   if (isNativeOffline()) {
     return {
       status: "error",

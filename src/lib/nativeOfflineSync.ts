@@ -3,9 +3,10 @@ import { isNativeApp } from "@/lib/platform";
 import { useAppStore } from "@/lib/store";
 import { toast } from "@/lib/ui-feedback";
 import {
+  finishNativeOutboxJob,
+  fixedForPending,
   getNativeOutboxJobs,
   isNativeOffline,
-  removeNativeOutboxJob,
 } from "@/lib/nativeOffline";
 import {
   saveUserWork,
@@ -42,7 +43,7 @@ export async function syncNativeOfflineOutbox(): Promise<SyncOutboxResult> {
     return activeSyncPromise;
   }
 
-  activeSyncPromise = (async (): Promise<SyncOutboxResult> => {
+  const syncJobs = async (): Promise<SyncOutboxResult> => {
     const store = useAppStore.getState();
     const initialJobs = await getNativeOutboxJobs();
     store.setPendingOfflineCount(initialJobs.length);
@@ -73,24 +74,35 @@ export async function syncNativeOfflineOutbox(): Promise<SyncOutboxResult> {
               await updateEpisodeProgress(
                 job.userId,
                 job.workId,
-                job.patch.current_episode
+                job.patch.current_episode,
+                true
               );
             } else if (job.kind === "status" && job.patch.status) {
               await updateUserWorkStatus(
                 job.userId,
                 job.workId,
-                job.patch.status
+                job.patch.status,
+                true
               );
             } else {
-              await saveUserWork(job.userId, job.workId, job.patch);
+              await saveUserWork(job.userId, job.workId, job.patch, true);
             }
           } else if (job.type === "CREATE_REVIEW_LIST") {
-            await createReviewList(job.userId, job.title, job.items);
+            await createReviewList(
+              job.userId,
+              job.title,
+              job.items,
+              fixedForPending(job)
+            );
           } else if (job.type === "ADD_SINGLE_FEEDBACK") {
-            await addSingleEpisodeFeedback(job.userId, job.item);
+            await addSingleEpisodeFeedback(
+              job.userId,
+              job.item,
+              fixedForPending(job)
+            );
           }
 
-          await removeNativeOutboxJob(job.id);
+          await finishNativeOutboxJob(job);
           synced++;
         } catch (err) {
           console.warn(`Offline outbox sync failed for job ${job.id}:`, err);
@@ -103,7 +115,6 @@ export async function syncNativeOfflineOutbox(): Promise<SyncOutboxResult> {
       store.setIsSyncingOffline(false);
       const remainingJobs = await getNativeOutboxJobs().catch(() => []);
       store.setPendingOfflineCount(remainingJobs.length);
-      activeSyncPromise = null;
     }
 
     if (synced > 0) {
@@ -120,6 +131,19 @@ export async function syncNativeOfflineOutbox(): Promise<SyncOutboxResult> {
       synced,
       remaining: (await getNativeOutboxJobs().catch(() => [])).length,
     };
+  };
+
+  // One page at a time: otherwise the app and the floating review window could
+  // both send the same waiting reviews when the connection returns.
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  activeSyncPromise = (async () => {
+    try {
+      return await (locks
+        ? locks.request("anipulse-outbox-sync", syncJobs)
+        : syncJobs());
+    } finally {
+      activeSyncPromise = null;
+    }
   })();
 
   return activeSyncPromise;

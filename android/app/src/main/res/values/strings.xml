@@ -20,4 +20,11 @@
     <string name="widget_reviews_empty_mine">Noch keine eigenen Reviews für diesen Filter.</string>
 
     <string name="widget_login_prompt">Bitte zuerst in AniPulse anmelden.</string>
+
+    <string name="bubble_window_label">AniPulse Bewerten</string>
+    <string name="bubble_open">Review-Fenster öffnen</string>
+    <string name="bubble_channel_name">Schwebender Review-Button</string>
+    <string name="bubble_notification_title">Review-Button ist aktiv</string>
+    <string name="bubble_notification_text">Tippe auf den schwebenden Button, um ein Kapitel zu bewerten.</string>
+    <string name="bubble_notification_stop">Ausblenden</string>
 </resources>

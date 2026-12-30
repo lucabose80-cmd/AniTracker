@@ -22,6 +22,8 @@ import com.getcapacitor.BridgeActivity;
 import java.lang.reflect.Method;
 import java.util.List;
 
+import de.lucabose.anipulse.bubble.AniPulseBubblePlugin;
+import de.lucabose.anipulse.bubble.BubbleController;
 import de.lucabose.anipulse.notif.AniPulseOfflineNotifPlugin;
 import de.lucabose.anipulse.widget.AniPulseWidgetPlugin;
 import de.lucabose.anipulse.widget.WidgetConstants;
@@ -34,6 +36,7 @@ public class MainActivity extends BridgeActivity {
         ensureFirebaseAppInitialized();
         registerPlugin(AniPulseWidgetPlugin.class);
         registerPlugin(AniPulseOfflineNotifPlugin.class);
+        registerPlugin(AniPulseBubblePlugin.class);
         super.onCreate(savedInstanceState);
 
         int bgColor = Color.parseColor("#0f1115");
@@ -127,6 +130,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        BubbleController.setMainVisible(this, true);
         if (getBridge() != null) {
             WebView webView = getBridge().getWebView();
             if (webView != null) {
@@ -135,6 +139,19 @@ public class MainActivity extends BridgeActivity {
                 webView.requestFocus();
             }
         }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        // onStop can follow seconds later while the next app is still starting.
+        BubbleController.setMainVisible(this, false);
+    }
+
+    @Override
+    public void onStop() {
+        super.onStop();
+        BubbleController.setMainVisible(this, false);
     }
 
     private void createDefaultNotificationChannel() {

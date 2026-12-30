@@ -32,6 +32,7 @@ import {
   syncNativeWidgetsDebounced,
   syncNativeWidgetsFromCache,
 } from "@/lib/nativeWidgets";
+import { applyReviewOverlayChanges } from "@/lib/nativeBubble";
 import {
   ApkUpdateInfo,
   checkForApkUpdate,
@@ -127,6 +128,8 @@ export function NativeAppManager() {
       }
       lastResumeSyncAt = now;
 
+      applyReviewOverlayChanges().catch(() => {});
+
       const nextSignature = getTimezoneSignature();
       const uid = auth?.currentUser?.uid;
       if (nextSignature !== lastTzSignature) {
@@ -162,6 +165,8 @@ export function NativeAppManager() {
       }
     };
 
+    // Remember what was posted before the app started, so only later posts reload it.
+    applyReviewOverlayChanges().catch(() => {});
     window.addEventListener(OTA_READY_EVENT, handleOtaReadyEvent);
 
     initOfflineFirstOtaUpdater(handleIncomingOtaUpdate)

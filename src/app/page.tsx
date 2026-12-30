@@ -20,6 +20,7 @@ import { AniListMedia, getAniListTitle } from "@/types/anilist";
 import { useAppStore } from "@/lib/store";
 import { toast } from "@/lib/ui-feedback";
 import WhatsAppReviewFeed from "@/components/ui/WhatsAppReviewFeed";
+import { MinimizeToBubbleButton } from "@/components/ui/FloatingReviewButton";
 import { WeeklyRanking } from "@/components/ui/WeeklyRanking";
 import { isNativeApp, workHref } from "@/lib/platform";
 import { syncNativeReleaseNotifications } from "@/lib/nativeReleaseNotifications";
@@ -421,6 +422,7 @@ function HomeContent() {
         )}
       </section>
 
+      {currentUserUid && <MinimizeToBubbleButton />}
       {currentUserUid && (
         <WeeklyRanking
           feedback={isLoadingCalendar ? null : feedback}

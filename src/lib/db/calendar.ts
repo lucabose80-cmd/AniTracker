@@ -1,10 +1,9 @@
-import { db } from "@/lib/firebase";
+import { db, getDocsOnline } from "@/lib/firebase";
 import {
   collection,
   doc,
   setDoc,
   getDoc,
-  getDocs,
   deleteDoc,
   deleteField,
   FieldValue,
@@ -65,7 +64,7 @@ export async function getCalendarOverrides(): Promise<
       "fs:calendar_overrides",
       async () => {
         const overridesRef = collection(firestore, "calendar_overrides");
-        const snapshot = await getDocs(overridesRef);
+        const snapshot = await getDocsOnline(overridesRef);
 
         const overrides: Record<string, CalendarOverride> = {};
         snapshot.forEach((docSnap) => {

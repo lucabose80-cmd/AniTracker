@@ -1,4 +1,4 @@
-import { db } from "@/lib/firebase";
+import { db, getDocsOnline } from "@/lib/firebase";
 import {
   collection,
   deleteDoc,
@@ -334,9 +334,11 @@ async function notifyOtherUsersAboutReview(params: {
 export async function createReviewList(
   userId: string,
   title: string,
-  items: ReviewListItem[]
+  items: ReviewListItem[],
+  /** Set by the offline sync, so that a repeated attempt does not post twice. */
+  fixed?: { id: string; timestamp: string }
 ): Promise<ActivityFeed | null> {
-  if (isNativeOffline()) {
+  if (!fixed && isNativeOffline()) {
     const sanitizedItems = items.map(sanitizeReviewItem);
     return enqueueOfflineReviewList(userId, title, sanitizedItems);
   }
@@ -344,9 +346,9 @@ export async function createReviewList(
 
   const sanitizedItems = items.map(sanitizeReviewItem);
   const feedRef = collection(db, "activity_feed");
-  const newActivityRef = doc(feedRef);
+  const newActivityRef = fixed ? doc(feedRef, fixed.id) : doc(feedRef);
   const activity_id = newActivityRef.id;
-  const timestamp = new Date().toISOString();
+  const timestamp = fixed?.timestamp ?? new Date().toISOString();
   const work_ids = Array.from(new Set(sanitizedItems.map((i) => i.work_id)));
 
   const newActivity: ActivityFeed = {
@@ -364,8 +366,8 @@ export async function createReviewList(
   batch.set(newActivityRef, newActivity);
 
   const feedbackCol = collection(db, "episode_feedback");
-  sanitizedItems.forEach((item) => {
-    const fbRef = doc(feedbackCol);
+  sanitizedItems.forEach((item, index) => {
+    const fbRef = doc(feedbackCol, `${activity_id}_${index}`);
     batch.set(fbRef, buildFeedbackDoc(fbRef.id, userId, item, timestamp, activity_id));
   });
 
@@ -392,7 +394,7 @@ export async function createReviewList(
     bodyText,
     link: `/?activity_id=${activity_id}`,
     highlightItem: firstItem,
-    timestamp,
+    timestamp: new Date().toISOString(),
   });
 
   return newActivity;
@@ -553,16 +555,18 @@ export async function updateReviewList(
  */
 export async function addSingleEpisodeFeedback(
   userId: string,
-  item: ReviewListItem
+  item: ReviewListItem,
+  /** Set by the offline sync, so that a repeated attempt does not post twice. */
+  fixed?: { id: string; timestamp: string }
 ): Promise<EpisodeFeedback | null> {
-  if (isNativeOffline()) {
+  if (!fixed && isNativeOffline()) {
     return enqueueOfflineSingleFeedback(userId, sanitizeReviewItem(item));
   }
   if (!db) return null;
 
   const feedbackCol = collection(db, "episode_feedback");
-  const fbRef = doc(feedbackCol);
-  const timestamp = new Date().toISOString();
+  const fbRef = fixed ? doc(feedbackCol, fixed.id) : doc(feedbackCol);
+  const timestamp = fixed?.timestamp ?? new Date().toISOString();
 
   const feedbackDoc = buildFeedbackDoc(fbRef.id, userId, item, timestamp);
   await setDoc(fbRef, feedbackDoc);
@@ -577,7 +581,7 @@ export async function addSingleEpisodeFeedback(
     bodyText: `${item.work_title} (${epLabel}${ratingPart}): ${item.text.slice(0, 100)}`,
     link: `/work/${item.work_id}`,
     highlightItem: item,
-    timestamp,
+    timestamp: new Date().toISOString(),
   });
 
   return feedbackDoc;
@@ -623,7 +627,7 @@ export async function getAllEpisodeFeedback(
       async () => {
         const feedbackCol = collection(firestore, "episode_feedback");
         const q = query(feedbackCol, orderBy("timestamp", "desc"), limit(limitCount));
-        const snapshot = await getDocs(q);
+        const snapshot = await getDocsOnline(q);
 
         const items: EpisodeFeedback[] = [];
         snapshot.forEach((docSnap) => {
@@ -658,7 +662,7 @@ export async function getEpisodeFeedbackForWork(
     async () => {
       const feedbackCol = collection(firestore, "episode_feedback");
       const q = query(feedbackCol, where("work_id", "==", workId));
-      const snapshot = await getDocs(q);
+      const snapshot = await getDocsOnline(q);
 
       const items: EpisodeFeedback[] = [];
       snapshot.forEach((docSnap) => {

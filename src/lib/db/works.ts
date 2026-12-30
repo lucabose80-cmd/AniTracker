@@ -1,4 +1,4 @@
-import { db } from "@/lib/firebase";
+import { db, getDocsOnline } from "@/lib/firebase";
 import {
   doc,
   setDoc,
@@ -8,12 +8,12 @@ import {
   collection,
   query,
   where,
-  getDocs,
 } from "firebase/firestore";
 import { UserWork } from "@/types/database";
 import {
   assertNativeOnlineWrite,
   enqueueOfflineWorkPatch,
+  getNativeFsSnapshotData,
   isNativeOffline,
   patchNativeCachedUserWork,
   withNativeOfflineRead,
@@ -42,10 +42,12 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
 export async function saveUserWork(
   userId: string,
   workId: string,
-  data: Partial<UserWork>
+  data: Partial<UserWork>,
+  /** Set by the offline sync, whose entry must not go back into the queue. */
+  sendNow = false
 ) {
   const cleanData = stripUndefined(data as Record<string, unknown>);
-  if (isNativeOffline()) {
+  if (!sendNow && isNativeOffline()) {
     await enqueueOfflineWorkPatch(
       userId,
       workId,
@@ -98,7 +100,7 @@ export async function getUserWork(
   if (!db) return null;
   const firestore = db;
 
-  return withNativeOfflineRead(
+  const work = await withNativeOfflineRead(
     `fs:user_work:${userId}:${workId}`,
     async () => {
       const docId = `${userId}_${workId}`;
@@ -113,6 +115,13 @@ export async function getUserWork(
     },
     null
   );
+  if (work || !isNativeOffline()) return work;
+
+  // Offline and never opened before: the stored library knows the work too.
+  const library = await getNativeFsSnapshotData<UserWork[]>(
+    `fs:user_works:${userId}`
+  );
+  return library?.find((w) => w.work_id === workId) ?? null;
 }
 
 // Holt alle Werke eines Users
@@ -126,7 +135,7 @@ export async function getAllUserWorks(userId: string): Promise<UserWork[]> {
       async () => {
         const worksRef = collection(firestore, "user_works");
         const q = query(worksRef, where("user_id", "==", userId));
-        const querySnapshot = await getDocs(q);
+        const querySnapshot = await getDocsOnline(q);
 
         const works: UserWork[] = [];
         querySnapshot.forEach((docSnap) => {
@@ -153,7 +162,7 @@ export async function getAllCommunityWorks(): Promise<UserWork[]> {
       "fs:community_works",
       async () => {
         const worksRef = collection(firestore, "user_works");
-        const snap = await getDocs(worksRef);
+        const snap = await getDocsOnline(worksRef);
         const works: UserWork[] = [];
         snap.forEach((docSnap) => {
           works.push(docSnap.data() as UserWork);
@@ -180,9 +189,10 @@ export async function removeUserWork(userId: string, workId: string) {
 export async function updateEpisodeProgress(
   userId: string,
   workId: string,
-  current_episode: number
+  current_episode: number,
+  sendNow = false
 ): Promise<void> {
-  if (isNativeOffline()) {
+  if (!sendNow && isNativeOffline()) {
     await enqueueOfflineWorkPatch(
       userId,
       workId,
@@ -230,9 +240,10 @@ export async function updateEpisodeProgress(
 export async function updateUserWorkStatus(
   userId: string,
   workId: string,
-  status: UserWork["status"]
+  status: UserWork["status"],
+  sendNow = false
 ): Promise<void> {
-  if (isNativeOffline()) {
+  if (!sendNow && isNativeOffline()) {
     await enqueueOfflineWorkPatch(
       userId,
       workId,

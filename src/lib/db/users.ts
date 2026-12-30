@@ -1,9 +1,8 @@
-import { db } from "@/lib/firebase";
+import { db, getDocsOnline } from "@/lib/firebase";
 import {
   doc,
   setDoc,
   getDoc,
-  getDocs,
   collection,
   arrayUnion,
 } from "firebase/firestore";
@@ -70,7 +69,7 @@ export async function getAllUserProfiles(): Promise<UserProfile[]> {
   return withNativeOfflineRead(
     "fs:all_profiles",
     async () => {
-      const snapshot = await getDocs(collection(firestore, "users"));
+      const snapshot = await getDocsOnline(collection(firestore, "users"));
       const profiles: UserProfile[] = [];
       snapshot.forEach((docSnap) => {
         const data = docSnap.data() as UserProfile;
