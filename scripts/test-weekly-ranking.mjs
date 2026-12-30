@@ -7,7 +7,7 @@ import {
 } from "../src/lib/weeklyRanking.ts";
 
 const DAY = 86400;
-const week = { startSec: 100 * DAY, nowSec: 103 * DAY };
+const week = { startSec: 100 * DAY, endSec: 103 * DAY };
 const fb = (user_id, work_id, episode_num, rating, extra = {}) => ({
   user_id,
   work_id,
@@ -27,7 +27,7 @@ test("a single review counts less than the same rating from several people", () 
   assert.ok(getRankingScore(9, 1) > getRankingScore(16, 2));
 });
 
-test("only episodes of the current week are ranked, ranges included", () => {
+test("only episodes of the ranked week are ranked, ranges included", () => {
   const list = rank([
     fb("a", "1", 4, 10),
     fb("b", "1", 3, 8, { episode_end: 5 }),

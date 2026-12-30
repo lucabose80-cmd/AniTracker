@@ -114,7 +114,7 @@ export function WeeklyRanking({
         <p className="text-xs text-gray-400">
           {!data
             ? "Ranking konnte nicht geladen werden."
-            : `Noch keine bewerteten ${isManga ? "Kapitel" : "Folgen"} aus dieser Woche.`}
+            : `Noch keine bewerteten ${isManga ? "Kapitel" : "Folgen"} aus der letzten Woche.`}
         </p>
       ) : (
         <ol className="flex gap-2 overflow-x-auto scrollbar-hide">
