@@ -28,6 +28,7 @@ export interface CalendarOverride {
   manualMaxEpisode?: number; // Global override for missing episode counts
   manualAvailableEps?: number; // Global override for currently released chapters/episodes
   lastIncrementedAt?: number; // Unix timestamp
+  previousIncrementedAt?: number; // Unix timestamp of the release before that
   startDate?: string; // YYYY-MM-DD or ISO date string
   rhythmType?: "strict" | "flexible"; // strict = exact weekday, flexible = range
   flexibleDayRange?: {

@@ -514,6 +514,8 @@ export async function GET(req: Request) {
         const nextUpdate: Record<string, unknown> = {
           manualAvailableEps: newEps,
           lastIncrementedAt: now,
+          // Kept so the weekly ranking knows the real date of the previous release
+          previousIncrementedAt: lastInc > 0 ? lastInc : FieldValue.delete(),
         };
 
         if (effectiveMax !== null && newEps >= effectiveMax) {

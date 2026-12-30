@@ -34,23 +34,28 @@ export interface WeeklyRankingData {
   manga: WeeklyRankingItem[];
 }
 
-/** Aktuelle Woche ab Montag 0 Uhr deutscher Zeit. */
-export function getCurrentWeek(nowMs: number): WeekRange {
+/**
+ * Die abgeschlossene Vorwoche (Montag bis Sonntag, deutsche Zeit). So bleibt für
+ * Kapitel, die erst am Sonntag erscheinen, eine ganze Woche zum Bewerten.
+ */
+export function getPreviousWeek(nowMs: number): WeekRange {
   const today = getZonedDateParts(nowMs);
-  const monday = new Date(
-    Date.UTC(today.year, today.month - 1, today.day - ((today.weekday + 6) % 7))
-  );
-  return {
-    startSec: Math.floor(
+  const mondayDay = today.day - ((today.weekday + 6) % 7);
+  const startOfDaySec = (day: number) => {
+    const date = new Date(Date.UTC(today.year, today.month - 1, day));
+    return Math.floor(
       zonedWallTimeToUtcMs(
-        monday.getUTCFullYear(),
-        monday.getUTCMonth() + 1,
-        monday.getUTCDate(),
+        date.getUTCFullYear(),
+        date.getUTCMonth() + 1,
+        date.getUTCDate(),
         0,
         0
       ) / 1000
-    ),
-    nowSec: Math.floor(nowMs / 1000),
+    );
+  };
+  return {
+    startSec: startOfDaySec(mondayDay - 7),
+    endSec: startOfDaySec(mondayDay) - 1,
   };
 }
 
@@ -70,37 +75,51 @@ function getCustomReleases(
   nowMs: number
 ): ReleaseEvent[] {
   if (!over || over.manualAvailableEps == null) return [];
-  let available = Number(over.manualAvailableEps);
+  const available = Number(over.manualAvailableEps);
   const intervalSec =
     Math.max(1, Number(over.releaseFrequency) || 1) * 7 * DAY_SEC;
 
-  let lastReleaseSec = Number(over.lastIncrementedAt) || 0;
-  if (lastReleaseSec > 0) {
+  const lastIncrementSec = Number(over.lastIncrementedAt) || 0;
+  if (lastIncrementSec > 0) {
     // Der Zähler läuft bis zu 4 Stunden nach: Sonntagabend gehört noch zur alten Woche
-    const parts = getZonedDateParts(lastReleaseSec * 1000);
     const targetDay = over.flexibleDayRange?.minDay ?? over.weeklyDay;
-    if (targetDay === 0 && parts.weekday === 1 && parts.hour < 4) {
-      lastReleaseSec -= 4 * 3600;
-    }
-  } else if (hasCustomSchedule(over)) {
-    // Rhythmus frisch eingestellt, noch nie hochgezählt: letzter Termin davor
-    const next = computeWorkReleaseInfo({ media, override: over, nowMs });
-    const start = parseLocalDate(over.startDate);
-    const previousSec = (next.airingAt ?? 0) - intervalSec;
-    if (previousSec * 1000 >= (start?.getTime() ?? 0)) {
-      lastReleaseSec = previousSec;
-      available = next.availableEpisodes;
-    }
+    const toReleaseSec = (incrementSec: number) => {
+      const parts = getZonedDateParts(incrementSec * 1000);
+      return targetDay === 0 && parts.weekday === 1 && parts.hour < 4
+        ? incrementSec - 4 * 3600
+        : incrementSec;
+    };
+    const last = { episode: available, at: toReleaseSec(lastIncrementSec) };
+    const previousIncrementSec = Number(over.previousIncrementedAt) || 0;
+    // Ohne gespeicherten Termin davor (ältere Einträge) aus dem Rhythmus schätzen
+    const previousSec =
+      previousIncrementSec > 0 && previousIncrementSec < lastIncrementSec
+        ? toReleaseSec(previousIncrementSec)
+        : last.at - intervalSec;
+    return [
+      last,
+      ...[0, 1, 2].map((back) => ({
+        episode: available - 1 - back,
+        at: previousSec - back * intervalSec,
+      })),
+    ];
   }
-  if (lastReleaseSec <= 0) return [];
 
-  return [0, 1, 2].map((back) => ({
-    episode: available - back,
-    at: lastReleaseSec - back * intervalSec,
-  }));
+  // Rhythmus frisch eingestellt, noch nie hochgezählt: Termine zurückrechnen
+  if (!hasCustomSchedule(over)) return [];
+  const next = computeWorkReleaseInfo({ media, override: over, nowMs });
+  if (!next.airingAt) return [];
+  const nextSec = next.airingAt;
+  const startMs = parseLocalDate(over.startDate)?.getTime() ?? 0;
+  return [1, 2, 3, 4]
+    .map((back) => ({
+      episode: next.availableEpisodes + 1 - back,
+      at: nextSec - back * intervalSec,
+    }))
+    .filter((release) => release.at * 1000 >= startMs);
 }
 
-/** Folgen, die laut Kalenderberechnung seit Wochenbeginn dazugekommen sind. */
+/** Folgen, die laut Kalenderberechnung in der Woche dazugekommen sind. */
 function getComputedEpisodes(
   media: AniListMedia,
   override: CalendarOverride | undefined,
@@ -120,9 +139,9 @@ function getComputedEpisodes(
       nowMs: sec * 1000,
     }).availableEpisodes;
   const before = availableAt(week.startSec - 1);
-  const now = availableAt(week.nowSec);
+  const after = availableAt(week.endSec);
   const episodes: number[] = [];
-  for (let ep = Math.max(before, now - 10) + 1; ep <= now; ep++) {
+  for (let ep = Math.max(before, after - 10) + 1; ep <= after; ep++) {
     episodes.push(ep);
   }
   return episodes;
@@ -133,7 +152,7 @@ export async function loadWeeklyRanking(
   overrides: Record<string, CalendarOverride>,
   nowMs: number = Date.now()
 ): Promise<WeeklyRankingData> {
-  const week = getCurrentWeek(nowMs);
+  const week = getPreviousWeek(nowMs);
   const rated = feedback.filter((fb) => isValidRating(fb.rating));
   const ids = [...new Set(rated.map((fb) => parseInt(fb.work_id, 10)))];
   const mediaById = new Map<string, AniListMedia>();
@@ -155,7 +174,7 @@ export async function loadWeeklyRanking(
   const airings = await fetchAniListAirings(
     airingIds,
     week.startSec - AIRING_PADDING_SEC,
-    week.startSec + 7 * DAY_SEC + AIRING_PADDING_SEC
+    week.endSec + AIRING_PADDING_SEC
   );
   airings?.forEach((airing) => {
     releasesByWork

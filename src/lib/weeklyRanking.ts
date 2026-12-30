@@ -25,7 +25,7 @@ export interface ReleaseShift {
 
 export interface WeekRange {
   startSec: number;
-  nowSec: number;
+  endSec: number;
 }
 
 export interface RankingEntry {
@@ -79,7 +79,7 @@ export function getEpisodesReleasedInWeek(
   for (const release of releases) {
     const at = release.at + shift.days * 86400;
     const episode = release.episode - shift.episodes;
-    if (episode > 0 && at >= week.startSec && at <= week.nowSec) {
+    if (episode > 0 && at >= week.startSec && at <= week.endSec) {
       episodes.add(episode);
     }
   }
@@ -88,7 +88,7 @@ export function getEpisodesReleasedInWeek(
 
 /**
  * Rangliste je Folge/Kapitel. `getEpisodes` liefert die Folgen eines Werks, die für
- * diese Person in der aktuellen Woche erschienen sind. Pro Person zählt nur die
+ * diese Person in der Ranking-Woche erschienen sind. Pro Person zählt nur die
  * neueste Bewertung einer Folge.
  */
 export function buildWeeklyRanking(
