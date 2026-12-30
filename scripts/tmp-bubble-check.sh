@@ -21,11 +21,11 @@ F=$(adb shell dumpsys window windows | grep -A25 "Window #.*$P}" | grep -m1 -oiE
 adb shell input tap $X $Y; sleep 14; shot 3-overlay; top overlay; wins
 adb shell input keyevent BACK; waitbub back; sleep 1; shot 4-after-back; top back; wins
 adb shell input tap $X $Y; sleep 4; shot 5-overlay-again; top overlay-again
-adb shell input tap $((W/2)) $((40*D/160)); waitbub tapoutside; sleep 1; top tap-outside; wins
-adb shell input swipe $X $Y 200 $((H/2)) 500; sleep 2; shot 6-dragged; wins
+adb shell input tap $((W/2)) $((75*D/160)); waitbub tapoutside; sleep 1; top tap-outside; wins
+adb shell input swipe $X $Y 200 $((H/2)) 1200; sleep 2; shot 6-dragged; wins
 adb shell dumpsys activity services $P | grep -E "ServiceRecord|isForeground|types="
-Y2=$((H/2)); X2=$((B/2))
-adb shell input swipe $X2 $Y2 $((W/2)) $((H-80*D/160)) 1000; sleep 2; shot 7-closed; echo "after close target:"; wins; adb shell dumpsys activity services $P | grep ServiceRecord
+frm(){ adb shell dumpsys window windows | grep -A25 "Window #.*$P}" | grep -m1 -oiE 'frame=\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]' | grep -oE '[0-9]+'; }; set -- $(frm); echo "dragged to $*"; X2=$((($1+$3)/2)); Y2=$((($2+$4)/2))
+adb shell input swipe $X2 $Y2 $((W/2)) $((H-80*D/160)) 2000; sleep 2; shot 7-closed; echo "after close target:"; wins; adb shell dumpsys activity services $P | grep ServiceRecord
 adb shell am start -n $P/.MainActivity; sleep 3; adb shell input keyevent HOME; waitbub home; sleep 2; shot 8-home-bubble-back; wins
 echo "== crashes"; adb logcat -d | grep -E "FATAL|AndroidRuntime|ForegroundService.*Exception|Background activity.*BLOCK" | head -20
 adb logcat -d | grep -E "Capacitor|chromium" | tail -60 > shots/log.txt
