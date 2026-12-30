@@ -1,15 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
-import { Header } from "@/components/layout/Header";
-import { BottomNav } from "@/components/layout/BottomNav";
-import { SplashScreen } from "@/components/ui/SplashScreen";
-import { ServiceWorkerManager } from "@/components/ServiceWorkerManager";
-import { NativeAppManager } from "@/components/NativeAppManager";
-import { BreakReviewModal } from "@/components/BreakReviewModal";
-import { OfflineBanner } from "@/components/ui/OfflineBanner";
-import { ScrollToTop } from "@/components/ui/ScrollToTop";
-import { FeedbackOverlay } from "@/components/ui/FeedbackOverlay";
+import { AppChrome } from "@/components/layout/AppChrome";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -41,7 +33,8 @@ export const viewport: Viewport = {
   viewportFit: "cover",
 };
 
-const accentInitScript = `(function(){try{var t=localStorage.getItem('anipulse_accent_theme');if(t==='blue'){document.documentElement.dataset.accent='blue';}}catch(e){}})();`;
+// Also marks the floating review window before first paint, because it must be see-through.
+const accentInitScript = `(function(){if(location.pathname.indexOf('/review-overlay')===0){document.documentElement.dataset.reviewOverlay='';}try{var t=localStorage.getItem('anipulse_accent_theme');if(t==='blue'){document.documentElement.dataset.accent='blue';}}catch(e){}})();`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -54,19 +47,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <script dangerouslySetInnerHTML={{ __html: accentInitScript }} />
       </head>
       <body className="min-h-full flex flex-col bg-app text-white overflow-x-hidden">
-        <SplashScreen>
-          <Header />
-          <OfflineBanner />
-          <main className="flex-1 pb-24">
-            {children}
-          </main>
-          <BottomNav />
-          <ScrollToTop />
-          <FeedbackOverlay />
-          <ServiceWorkerManager />
-          <NativeAppManager />
-          <BreakReviewModal />
-        </SplashScreen>
+        <AppChrome>{children}</AppChrome>
       </body>
     </html>
   );

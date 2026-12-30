@@ -103,6 +103,28 @@ interface WhatsAppReviewFeedProps {
   pausedWorksMap?: Record<string, WorkPauseRecord>;
   highlightActivityId?: string | null;
   onProgressUpdated?: (workId: string, newEp: number) => void;
+  /** Shows only the form for new reviews (floating window), without the feed. */
+  composerOnly?: {
+    /** Unsent entries survive here if Android closes the window. */
+    draftStorageKey: string;
+    onPosted: () => void;
+  };
+}
+
+interface StoredDraft {
+  title: string;
+  items: DraftReviewItem[];
+}
+
+function readStoredDraft(key: string | undefined): StoredDraft {
+  try {
+    const raw = key ? localStorage.getItem(key) : null;
+    const parsed = raw ? (JSON.parse(raw) as StoredDraft) : null;
+    if (parsed && Array.isArray(parsed.items)) return parsed;
+  } catch {
+    // ignore unreadable drafts
+  }
+  return { title: "", items: [] };
 }
 
 function getRatingBadgeClass(rating: number): string {
@@ -189,7 +211,10 @@ export default function WhatsAppReviewFeed({
   pausedWorksMap = {},
   highlightActivityId = null,
   onProgressUpdated,
+  composerOnly,
 }: WhatsAppReviewFeedProps) {
+  const draftStorageKey = composerOnly?.draftStorageKey;
+  const [initialDraft] = useState(() => readStoredDraft(draftStorageKey));
   const isOnline = useAppStore((s) => s.isOnline);
   const contentType = useAppStore((s) => s.contentType);
   const reloadTrigger = useAppStore((s) => s.reloadTrigger);
@@ -216,18 +241,21 @@ export default function WhatsAppReviewFeed({
   const [editingActivityId, setEditingActivityId] = useState<string | null>(
     null
   );
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(initialDraft.title);
   const [composerMediaType, setComposerMediaType] = useState<"ANIME" | "MANGA">(
-    contentType === "MANGA" ? "MANGA" : "ANIME"
+    initialDraft.items[0]?.media_type ??
+      (composerOnly || contentType === "MANGA" ? "MANGA" : "ANIME")
   );
-  const [draftItems, setDraftItems] = useState<DraftReviewItem[]>([]);
+  const [draftItems, setDraftItems] = useState<DraftReviewItem[]>(
+    initialDraft.items
+  );
   const [isSending, setIsSending] = useState(false);
 
   // Sync composer media type with top header toggle when draft is empty and not editing
   const [prevContentType, setPrevContentType] = useState(contentType);
   if (contentType !== prevContentType) {
     setPrevContentType(contentType);
-    if (draftItems.length === 0 && !editingActivityId) {
+    if (!composerOnly && draftItems.length === 0 && !editingActivityId) {
       setComposerMediaType(contentType === "MANGA" ? "MANGA" : "ANIME");
     }
   }
@@ -290,6 +318,24 @@ export default function WhatsAppReviewFeed({
   );
 
   useEffect(() => {
+    if (!draftStorageKey) return;
+    try {
+      if (title || draftItems.length > 0) {
+        localStorage.setItem(
+          draftStorageKey,
+          JSON.stringify({ title, items: draftItems })
+        );
+      } else {
+        localStorage.removeItem(draftStorageKey);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [draftStorageKey, title, draftItems]);
+
+  const showFeed = !composerOnly;
+  useEffect(() => {
+    if (!showFeed) return;
     let cancelled = false;
     async function loadFeed() {
       setIsLoadingFeed(true);
@@ -320,7 +366,14 @@ export default function WhatsAppReviewFeed({
     return () => {
       cancelled = true;
     };
-  }, [currentUserUid, reloadTrigger]);
+  }, [currentUserUid, reloadTrigger, showFeed]);
+
+  // The floating window stays open for days; count newly released chapters after each refresh
+  useEffect(() => {
+    if (showFeed) return;
+    const timer = window.setTimeout(() => setNowMs(Date.now()), 0);
+    return () => window.clearTimeout(timer);
+  }, [showFeed, userAniListDetails]);
 
   // Fetch missing AniList metadata for RATING activities not in current user's library
   useEffect(() => {
@@ -1091,7 +1144,11 @@ export default function WhatsAppReviewFeed({
           setActivities((prev) => [created, ...prev]);
         }
 
-        getAllEpisodeFeedback(300).then(setAllFeedback).catch(() => {});
+        if (composerOnly) {
+          composerOnly.onPosted();
+        } else {
+          getAllEpisodeFeedback(300).then(setAllFeedback).catch(() => {});
+        }
 
         setTitle("");
         setDraftItems([]);
@@ -1538,25 +1595,27 @@ export default function WhatsAppReviewFeed({
       )}
 
       {/* MEDIA FILTER PILLS (Anime / Manga / Alle Medien) */}
-      <div className="flex items-center gap-1.5">
-        {(["ALL", "ANIME", "MANGA"] as const).map((type) => (
-          <button
-            key={type}
-            type="button"
-            onClick={() => setMediaFilter(type)}
-            className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors ${
-              mediaFilter === type
-                ? "bg-accent text-white"
-                : "bg-white/5 text-gray-400 hover:text-white"
-            }`}
-          >
-            {type === "ALL" ? "Alle" : type === "ANIME" ? "Anime" : "Manga"}
-          </button>
-        ))}
-      </div>
+      {showFeed && (
+        <div className="flex items-center gap-1.5">
+          {(["ALL", "ANIME", "MANGA"] as const).map((type) => (
+            <button
+              key={type}
+              type="button"
+              onClick={() => setMediaFilter(type)}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors ${
+                mediaFilter === type
+                  ? "bg-accent text-white"
+                  : "bg-white/5 text-gray-400 hover:text-white"
+              }`}
+            >
+              {type === "ALL" ? "Alle" : type === "ANIME" ? "Anime" : "Manga"}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* WHATSAPP-STYLE CHAT BUBBLES FEED */}
-      {isLoadingFeed ? (
+      {!showFeed ? null : isLoadingFeed ? (
         <div className="flex flex-col gap-3">
           {[1, 2, 3].map((n) => (
             <div

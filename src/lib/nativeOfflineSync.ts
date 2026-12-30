@@ -42,7 +42,7 @@ export async function syncNativeOfflineOutbox(): Promise<SyncOutboxResult> {
     return activeSyncPromise;
   }
 
-  activeSyncPromise = (async (): Promise<SyncOutboxResult> => {
+  const syncJobs = async (): Promise<SyncOutboxResult> => {
     const store = useAppStore.getState();
     const initialJobs = await getNativeOutboxJobs();
     store.setPendingOfflineCount(initialJobs.length);
@@ -103,7 +103,6 @@ export async function syncNativeOfflineOutbox(): Promise<SyncOutboxResult> {
       store.setIsSyncingOffline(false);
       const remainingJobs = await getNativeOutboxJobs().catch(() => []);
       store.setPendingOfflineCount(remainingJobs.length);
-      activeSyncPromise = null;
     }
 
     if (synced > 0) {
@@ -120,6 +119,19 @@ export async function syncNativeOfflineOutbox(): Promise<SyncOutboxResult> {
       synced,
       remaining: (await getNativeOutboxJobs().catch(() => [])).length,
     };
+  };
+
+  // One page at a time: otherwise the app and the floating review window could
+  // both send the same waiting reviews when the connection returns.
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  activeSyncPromise = (async () => {
+    try {
+      return await (locks
+        ? locks.request("anipulse-outbox-sync", syncJobs)
+        : syncJobs());
+    } finally {
+      activeSyncPromise = null;
+    }
   })();
 
   return activeSyncPromise;

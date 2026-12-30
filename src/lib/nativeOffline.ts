@@ -336,6 +336,61 @@ function setNativeFsSnapshot(cacheKey: string, data: unknown): void {
     .catch(() => {});
 }
 
+/**
+ * Re-reads the outbox before using it: the app and the floating review window are
+ * two pages with the same storage, so the copy in memory may be outdated.
+ */
+async function reloadOutbox(): Promise<void> {
+  await ensureHydrated();
+  const store = getOfflineStore();
+  if (!store) return;
+  try {
+    const stored = await get<unknown>(OUTBOX_KEY, store);
+    if (Array.isArray(stored)) outboxJobs = stored as NativeOutboxJob[];
+  } catch {
+    // keep the copy in memory
+  }
+}
+
+let localOutboxQueue: Promise<unknown> = Promise.resolve();
+
+/** Runs outbox changes one after another, also across both pages. */
+function withOutboxLock<T>(change: () => Promise<T>): Promise<T> {
+  const run = async () => {
+    await reloadOutbox();
+    return change();
+  };
+  if (typeof navigator !== "undefined" && navigator.locks) {
+    return navigator.locks.request("anipulse-outbox", run) as Promise<T>;
+  }
+  const next = localOutboxQueue.then(run, run);
+  localOutboxQueue = next.catch(() => {});
+  return next;
+}
+
+/** Takes over newer offline copies that the other page has stored meanwhile. */
+export async function mergeStoredNativeSnapshots(): Promise<void> {
+  if (!isNativeApp()) return;
+  await reloadOutbox();
+  syncPendingCountToStore();
+  const store = getOfflineStore();
+  if (!store) return;
+  try {
+    const stored = await get<Array<[string, CachedFsEntry]>>(
+      FS_SNAPSHOTS_KEY,
+      store
+    );
+    if (!Array.isArray(stored)) return;
+    for (const [key, entry] of stored) {
+      if ((entry?.timestamp ?? 0) > (fsMap.get(key)?.timestamp ?? -1)) {
+        fsMap.set(key, entry);
+      }
+    }
+  } catch {
+    // keep the copies in memory
+  }
+}
+
 async function persistOutboxNow(): Promise<void> {
   syncPendingCountToStore();
   if (!isNativeApp()) return;
@@ -444,20 +499,19 @@ export async function refreshNativeOutboxCount(): Promise<number> {
 
 export async function getNativeOutboxJobs(): Promise<NativeOutboxJob[]> {
   if (!isNativeApp()) return [];
-  await ensureHydrated();
+  await reloadOutbox();
   return [...outboxJobs];
 }
 
 export async function removeNativeOutboxJob(jobId: string): Promise<boolean> {
   if (!isNativeApp() || !jobId) return false;
-  await ensureHydrated();
-  const prevLen = outboxJobs.length;
-  outboxJobs = outboxJobs.filter((j) => j.id !== jobId);
-  if (outboxJobs.length !== prevLen) {
+  return withOutboxLock(async () => {
+    const prevLen = outboxJobs.length;
+    outboxJobs = outboxJobs.filter((j) => j.id !== jobId);
+    if (outboxJobs.length === prevLen) return false;
     await persistOutboxNow();
     return true;
-  }
-  return false;
+  });
 }
 
 export async function enqueueOfflineWorkPatch(
@@ -467,38 +521,39 @@ export async function enqueueOfflineWorkPatch(
   kind: NativeWorkPatchKind
 ): Promise<void> {
   if (!isNativeApp() || !userId || !workId) return;
-  await ensureHydrated();
   const now = Date.now();
   const jobId = `work_patch:${userId}_${workId}`;
-  const existingIdx = outboxJobs.findIndex((j) => j.id === jobId);
+  await withOutboxLock(async () => {
+    const existingIdx = outboxJobs.findIndex((j) => j.id === jobId);
 
-  if (existingIdx >= 0 && outboxJobs[existingIdx].type === "WORK_PATCH") {
-    const existing = outboxJobs[existingIdx] as Extract<
-      NativeOutboxJob,
-      { type: "WORK_PATCH" }
-    >;
-    outboxJobs[existingIdx] = {
-      id: jobId,
-      type: "WORK_PATCH",
-      userId,
-      workId,
-      kind: existing.kind === kind ? kind : "save",
-      patch: { ...existing.patch, ...patch },
-      updatedAt: now,
-    };
-  } else {
-    outboxJobs.push({
-      id: jobId,
-      type: "WORK_PATCH",
-      userId,
-      workId,
-      kind,
-      patch: { ...patch },
-      updatedAt: now,
-    });
-  }
+    if (existingIdx >= 0 && outboxJobs[existingIdx].type === "WORK_PATCH") {
+      const existing = outboxJobs[existingIdx] as Extract<
+        NativeOutboxJob,
+        { type: "WORK_PATCH" }
+      >;
+      outboxJobs[existingIdx] = {
+        id: jobId,
+        type: "WORK_PATCH",
+        userId,
+        workId,
+        kind: existing.kind === kind ? kind : "save",
+        patch: { ...existing.patch, ...patch },
+        updatedAt: now,
+      };
+    } else {
+      outboxJobs.push({
+        id: jobId,
+        type: "WORK_PATCH",
+        userId,
+        workId,
+        kind,
+        patch: { ...patch },
+        updatedAt: now,
+      });
+    }
 
-  await persistOutboxNow();
+    await persistOutboxNow();
+  });
   patchNativeCachedUserWork(userId, workId, { ...patch, updated_at: now });
 }
 
@@ -562,9 +617,10 @@ export async function enqueueOfflineReviewList(
   };
 
   if (isNativeApp()) {
-    await ensureHydrated();
-    outboxJobs.push(job);
-    await persistOutboxNow();
+    await withOutboxLock(async () => {
+      outboxJobs.push(job);
+      await persistOutboxNow();
+    });
   }
 
   return buildPendingActivityFromJob(job);
@@ -588,9 +644,10 @@ export async function enqueueOfflineSingleFeedback(
   };
 
   if (isNativeApp()) {
-    await ensureHydrated();
-    outboxJobs.push(job);
-    await persistOutboxNow();
+    await withOutboxLock(async () => {
+      outboxJobs.push(job);
+      await persistOutboxNow();
+    });
   }
 
   return buildPendingFeedbackFromJob(job);

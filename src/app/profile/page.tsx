@@ -66,6 +66,7 @@ import {
   type AniPulseWidgetKind,
   type AniPulseWidgetStatus,
 } from "@/lib/nativeWidgets";
+import { FloatingReviewSettings } from "@/components/ui/FloatingReviewButton";
 import {
   checkForApkUpdate,
   buildAppHubUpdateUrl,
@@ -1619,6 +1620,8 @@ export default function ProfilePage() {
               ))}
             </div>
           </div>
+
+          <FloatingReviewSettings />
         </section>
       )}
 

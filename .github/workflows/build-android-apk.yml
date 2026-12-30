@@ -78,6 +78,8 @@ jobs:
       - name: Build Capacitor static export
         env:
           NEXT_PUBLIC_HAS_NATIVE_GOOGLE_SERVICES: ${{ env.HAS_NATIVE_GOOGLE_SERVICES }}
+          # Test APKs keep their own bundle instead of updating to the live version
+          NEXT_PUBLIC_PREVIEW_BUILD: ${{ github.ref != 'refs/heads/main' }}
         run: npm run build:cap
 
       - name: Sync Capacitor Android project
@@ -119,16 +121,19 @@ jobs:
           path: AniPulse.apk
           retention-days: 30
 
+      # Every installed app offers this release as an update, so only main may publish it.
+      # Builds of pull requests stay available as the artifact above.
       - name: Publish GitHub Release (android-latest)
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-latest
-          target_commitish: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          target_commitish: ${{ github.sha }}
           name: AniPulse Android APK (v2.0.${{ github.run_number }})
           body: >-
             Automatischer, fest signierter Release-Build
-            (versionCode ${{ github.run_number }}, Branch ${{ github.head_ref || github.ref_name }},
-            Commit ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}).
+            (versionCode ${{ github.run_number }}, Branch ${{ github.ref_name }},
+            Commit ${{ github.sha }}).
             Einfach direkt über eine bestehende AniPulse-Installation drüberinstallieren.
           files: AniPulse.apk
           fail_on_unmatched_files: true
