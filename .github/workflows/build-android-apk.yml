@@ -122,7 +122,6 @@ jobs:
           retention-days: 30
 
       # Every installed app offers this release as an update, so only main may publish it.
-      # Builds of pull requests stay available as the artifact above.
       - name: Publish GitHub Release (android-latest)
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
@@ -139,3 +138,20 @@ jobs:
           fail_on_unmatched_files: true
           prerelease: false
           make_latest: true
+
+      # Test build of a pull request: installable through its link, but not offered to anyone.
+      - name: Publish test build (android-test)
+        if: github.event_name == 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-test
+          target_commitish: ${{ github.event.pull_request.head.sha }}
+          name: AniPulse Testversion (v2.0.${{ github.run_number }})
+          body: >-
+            Testversion aus PR ${{ github.event.pull_request.number }},
+            Commit ${{ github.event.pull_request.head.sha }}.
+            Lässt sich über eine bestehende AniPulse-Installation drüberinstallieren.
+          files: AniPulse.apk
+          fail_on_unmatched_files: true
+          prerelease: true
+          make_latest: false
