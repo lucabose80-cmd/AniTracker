@@ -56,9 +56,14 @@ public class ReviewOverlayActivity extends BridgeActivity {
     }
 
     @Override
+    public void onResume() {
+        super.onResume();
+        BubbleController.setOverlayVisible(true);
+    }
+
+    @Override
     public void onStart() {
         super.onStart();
-        BubbleController.setOverlayVisible(true);
         if (loadedBundlePath != null && !loadedBundlePath.equals(currentBundlePath())) {
             // The main window has loaded an update since this window was created.
             recreate();
@@ -73,6 +78,7 @@ public class ReviewOverlayActivity extends BridgeActivity {
 
     void minimize() {
         moveTaskToBack(true);
+        BubbleController.setOverlayVisible(false);
     }
 
     private String currentBundlePath() {

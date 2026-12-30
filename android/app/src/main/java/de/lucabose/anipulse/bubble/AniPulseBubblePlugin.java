@@ -44,7 +44,12 @@ public class AniPulseBubblePlugin extends Plugin {
     @PluginMethod
     public void minimize(PluginCall call) {
         getActivity().runOnUiThread(() -> {
-            getActivity().moveTaskToBack(true);
+            if (getActivity() instanceof ReviewOverlayActivity) {
+                ((ReviewOverlayActivity) getActivity()).minimize();
+            } else {
+                getActivity().moveTaskToBack(true);
+                BubbleController.setMainVisible(getContext(), false);
+            }
             call.resolve();
         });
     }

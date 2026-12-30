@@ -142,6 +142,13 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        // onStop can follow seconds later while the next app is still starting.
+        BubbleController.setMainVisible(this, false);
+    }
+
+    @Override
     public void onStop() {
         super.onStop();
         BubbleController.setMainVisible(this, false);
