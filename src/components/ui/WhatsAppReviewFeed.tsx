@@ -48,12 +48,13 @@ import {
   toggleActivityReaction,
   updateReviewList,
 } from "@/lib/db/feedback";
-import { updateEpisodeProgress } from "@/lib/db/works";
+import { getUserWork, updateEpisodeProgress } from "@/lib/db/works";
 import {
   applyDraftsToWork,
   DraftAwareAvailability,
   getProgressTargets,
 } from "@/lib/reviewDrafts";
+import { readLocalDraft, writeLocalDraft } from "@/lib/localDrafts";
 import { CalendarOverride, computeWorkReleaseInfo } from "@/lib/db/calendar";
 import { WorkPauseRecord } from "@/lib/db/pauses";
 import {
@@ -69,6 +70,8 @@ const QUICK_EMOJIS = ["🔥", "❤️", "😂", "👍", "🤯"];
 
 interface DraftReviewItem extends ReviewListItem {
   updateProgress: boolean;
+  /** Own progress when the entry was written; never sent. */
+  base_episode?: number;
 }
 
 interface SelectableWork {
@@ -105,7 +108,7 @@ interface WhatsAppReviewFeedProps {
   onProgressUpdated?: (workId: string, newEp: number) => void;
   /** Shows only the form for new reviews (floating window), without the feed. */
   composerOnly?: {
-    /** Unsent entries survive here if Android closes the window. */
+    /** The window has its own draft, separate from the one on the start page. */
     draftStorageKey: string;
     onPosted: () => void;
   };
@@ -113,21 +116,44 @@ interface WhatsAppReviewFeedProps {
   onFeedbackChanged?: (feedback: EpisodeFeedback[]) => void;
 }
 
-interface StoredDraft {
-  title: string;
-  items: DraftReviewItem[];
+type EpisodeMode = "SINGLE" | "RANGE" | "MULTI";
+
+/** Entry form that was started but not added to the list yet. */
+interface EntryForm {
+  editingIndex: number | null;
+  work: SelectableWork | null;
+  epMode: EpisodeMode;
+  epNum: number;
+  epEndNum: number;
+  multiEps: number[];
+  multiEpCandidate: number;
+  text: string;
+  rating?: number;
+  updateProgress: boolean;
 }
 
-function readStoredDraft(key: string | undefined): StoredDraft {
-  try {
-    const raw = key ? localStorage.getItem(key) : null;
-    const parsed = raw ? (JSON.parse(raw) as StoredDraft) : null;
-    if (parsed && Array.isArray(parsed.items)) return parsed;
-  } catch {
-    // ignore unreadable drafts
-  }
-  return { title: "", items: [] };
+interface ComposerDraft {
+  title: string;
+  items: DraftReviewItem[];
+  mediaType?: "ANIME" | "MANGA";
+  form?: EntryForm | null;
 }
+
+interface StoredDraft extends ComposerDraft {
+  editingActivityId?: string | null;
+  /** New review that waits while a posted one is being edited. */
+  parked?: ComposerDraft | null;
+}
+
+const EMPTY_DRAFT: ComposerDraft = { title: "", items: [] };
+
+function readStoredDraft(key: string | undefined): StoredDraft {
+  const stored = readLocalDraft<StoredDraft>(key);
+  return stored && Array.isArray(stored.items) ? stored : EMPTY_DRAFT;
+}
+
+// A review keeps being sent when the page is left. Coming back must not offer it again.
+let sendInFlight: Promise<void> | null = null;
 
 function getRatingBadgeClass(rating: number): string {
   if (rating >= 8) {
@@ -171,6 +197,47 @@ function formatEpisodeBadge(item: {
   return `${unit} ${item.episode_num}`;
 }
 
+/** Chapters/episodes chosen in the form, limited to what has been released. */
+function getEntrySelection(form: {
+  epMode: EpisodeMode;
+  epNum: number;
+  epEndNum: number;
+  multiEps: number[];
+  maxAllowed: number | null;
+}): Pick<ReviewListItem, "episode_num" | "episode_end" | "episodes"> | null {
+  const { epMode, epNum, epEndNum, multiEps } = form;
+  const maxAllowed =
+    form.maxAllowed !== null ? Math.max(1, form.maxAllowed) : null;
+  const clampEp = (val: number) =>
+    maxAllowed !== null
+      ? Math.min(Math.max(1, val), maxAllowed)
+      : Math.max(1, val);
+
+  if (epMode === "RANGE") {
+    const start = clampEp(Math.min(epNum || 1, epEndNum || 1));
+    const end = clampEp(Math.max(start, epEndNum || start));
+    return {
+      episode_num: start,
+      ...(end > start ? { episode_end: end } : {}),
+    };
+  }
+  if (epMode === "MULTI") {
+    const sorted = Array.from(
+      new Set(
+        multiEps.filter(
+          (n) => n >= 1 && (maxAllowed === null || n <= maxAllowed)
+        )
+      )
+    ).sort((a, b) => a - b);
+    if (sorted.length === 0) return null;
+    return {
+      episode_num: sorted[sorted.length - 1],
+      ...(sorted.length > 1 ? { episodes: sorted } : {}),
+    };
+  }
+  return { episode_num: clampEp(epNum || 1) };
+}
+
 function doReviewItemsOverlap(
   a: { episode_num: number; episode_end?: number; episodes?: number[] },
   b: { episode_num: number; episode_end?: number; episodes?: number[] }
@@ -205,7 +272,14 @@ function doReviewItemsOverlap(
   return false;
 }
 
-export default function WhatsAppReviewFeed({
+export default function WhatsAppReviewFeed(props: WhatsAppReviewFeedProps) {
+  // The stored draft belongs to the account, which is known only after the first render
+  return (
+    <ReviewFeedContent key={props.currentUserUid ?? "guest"} {...props} />
+  );
+}
+
+function ReviewFeedContent({
   currentUserUid,
   userWorks,
   userAniListDetails,
@@ -216,7 +290,9 @@ export default function WhatsAppReviewFeed({
   composerOnly,
   onFeedbackChanged,
 }: WhatsAppReviewFeedProps) {
-  const draftStorageKey = composerOnly?.draftStorageKey;
+  const draftStorageKey =
+    composerOnly?.draftStorageKey ??
+    (currentUserUid ? `anipulse_review_draft_${currentUserUid}` : undefined);
   const [initialDraft] = useState(() => readStoredDraft(draftStorageKey));
   const isOnline = useAppStore((s) => s.isOnline);
   const contentType = useAppStore((s) => s.contentType);
@@ -242,31 +318,27 @@ export default function WhatsAppReviewFeed({
 
   // Composer & Edit state
   const [editingActivityId, setEditingActivityId] = useState<string | null>(
-    null
+    initialDraft.editingActivityId ?? null
+  );
+  const [parkedDraft, setParkedDraft] = useState<ComposerDraft | null>(
+    initialDraft.parked ?? null
   );
   const [title, setTitle] = useState(initialDraft.title);
   const [composerMediaType, setComposerMediaType] = useState<"ANIME" | "MANGA">(
-    initialDraft.items[0]?.media_type ??
+    initialDraft.mediaType ??
+      initialDraft.items[0]?.media_type ??
       (composerOnly || contentType === "MANGA" ? "MANGA" : "ANIME")
   );
   const [draftItems, setDraftItems] = useState<DraftReviewItem[]>(
     initialDraft.items
   );
-  const [isSending, setIsSending] = useState(false);
-
-  // Sync composer media type with top header toggle when draft is empty and not editing
-  const [prevContentType, setPrevContentType] = useState(contentType);
-  if (contentType !== prevContentType) {
-    setPrevContentType(contentType);
-    if (!composerOnly && draftItems.length === 0 && !editingActivityId) {
-      setComposerMediaType(contentType === "MANGA" ? "MANGA" : "ANIME");
-    }
-  }
+  const [isSending, setIsSending] = useState(() => sendInFlight !== null);
 
   // Picker Modal state
   const [isPickerOpen, setIsPickerOpen] = useState(false);
+  const initialForm = initialDraft.form;
   const [editingDraftIndex, setEditingDraftIndex] = useState<number | null>(
-    null
+    initialForm?.editingIndex ?? null
   );
   const [pickerSearch, setPickerSearch] = useState("");
   const [rawSearchResults, setRawSearchResults] = useState<SelectableWork[]>([]);
@@ -278,15 +350,97 @@ export default function WhatsAppReviewFeed({
   );
   const isPickerSearchActive = isPickerOpen && pickerSearch.trim().length >= 2;
   const isSearchingAniList = isPickerSearchActive && rawIsSearchingAniList;
-  const [selectedWork, setSelectedWork] = useState<SelectableWork | null>(null);
-  const [epMode, setEpMode] = useState<"SINGLE" | "RANGE" | "MULTI">("SINGLE");
-  const [epNum, setEpNum] = useState<number>(1);
-  const [epEndNum, setEpEndNum] = useState<number>(2);
-  const [multiEps, setMultiEps] = useState<number[]>([1]);
-  const [multiEpCandidate, setMultiEpCandidate] = useState<number>(2);
-  const [reviewText, setReviewText] = useState("");
-  const [rating, setRating] = useState<number | undefined>(undefined);
-  const [updateProgress, setUpdateProgress] = useState(true);
+  const [selectedWork, setSelectedWork] = useState<SelectableWork | null>(
+    initialForm?.work ?? null
+  );
+  const [epMode, setEpMode] = useState<EpisodeMode>(
+    initialForm?.epMode ?? "SINGLE"
+  );
+  const [epNum, setEpNum] = useState<number>(initialForm?.epNum ?? 1);
+  const [epEndNum, setEpEndNum] = useState<number>(initialForm?.epEndNum ?? 2);
+  const [multiEps, setMultiEps] = useState<number[]>(
+    initialForm?.multiEps ?? [1]
+  );
+  const [multiEpCandidate, setMultiEpCandidate] = useState<number>(
+    initialForm?.multiEpCandidate ?? 2
+  );
+  const [reviewText, setReviewText] = useState(initialForm?.text ?? "");
+  const [rating, setRating] = useState<number | undefined>(initialForm?.rating);
+  const [updateProgress, setUpdateProgress] = useState(
+    initialForm?.updateProgress ?? true
+  );
+
+  const entrySelection = useMemo(
+    () =>
+      getEntrySelection({
+        epMode,
+        epNum,
+        epEndNum,
+        multiEps,
+        maxAllowed:
+          editingDraftIndex === null ? selectedWork?.max_allowed ?? null : null,
+      }),
+    [epMode, epNum, epEndNum, multiEps, editingDraftIndex, selectedWork]
+  );
+
+  /** What would get lost if the form was simply dropped (null = nothing). */
+  const entryForm = useMemo<EntryForm | null>(() => {
+    if (!reviewText.trim() && rating === undefined) return null;
+    const edited =
+      editingDraftIndex !== null ? draftItems[editingDraftIndex] : undefined;
+    if (
+      edited &&
+      edited.work_id === selectedWork?.work_id &&
+      reviewText === (edited.text || "") &&
+      rating === edited.rating &&
+      updateProgress === edited.updateProgress &&
+      entrySelection &&
+      formatEpisodeBadge({ ...entrySelection, media_type: "MANGA" }) ===
+        formatEpisodeBadge({ ...edited, media_type: "MANGA" })
+    ) {
+      return null;
+    }
+    return {
+      editingIndex: editingDraftIndex,
+      work: selectedWork,
+      epMode,
+      epNum,
+      epEndNum,
+      multiEps,
+      multiEpCandidate,
+      text: reviewText,
+      rating,
+      updateProgress,
+    };
+  }, [
+    draftItems,
+    editingDraftIndex,
+    entrySelection,
+    selectedWork,
+    epMode,
+    epNum,
+    epEndNum,
+    multiEps,
+    multiEpCandidate,
+    reviewText,
+    rating,
+    updateProgress,
+  ]);
+  const isEntryPending = !isPickerOpen && entryForm !== null;
+
+  // Sync composer media type with top header toggle when draft is empty and not editing
+  const [prevContentType, setPrevContentType] = useState(contentType);
+  if (contentType !== prevContentType) {
+    setPrevContentType(contentType);
+    if (
+      !composerOnly &&
+      draftItems.length === 0 &&
+      !entryForm &&
+      !editingActivityId
+    ) {
+      setComposerMediaType(contentType === "MANGA" ? "MANGA" : "ANIME");
+    }
+  }
 
   // Emoji picker toggle per activity
   const [openReactionForId, setOpenReactionForId] = useState<string | null>(
@@ -321,20 +475,65 @@ export default function WhatsAppReviewFeed({
   );
 
   useEffect(() => {
-    if (!draftStorageKey) return;
-    try {
-      if (title || draftItems.length > 0) {
-        localStorage.setItem(
-          draftStorageKey,
-          JSON.stringify({ title, items: draftItems })
-        );
-      } else {
-        localStorage.removeItem(draftStorageKey);
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }, [draftStorageKey, title, draftItems]);
+    const hasContent =
+      title || draftItems.length > 0 || entryForm || editingActivityId;
+    const draft: StoredDraft = {
+      title,
+      items: draftItems,
+      mediaType: composerMediaType,
+      form: entryForm,
+      editingActivityId,
+      parked: parkedDraft,
+    };
+    writeLocalDraft(draftStorageKey, hasContent ? draft : null);
+  }, [
+    draftStorageKey,
+    title,
+    draftItems,
+    composerMediaType,
+    entryForm,
+    editingActivityId,
+    parkedDraft,
+  ]);
+
+  const applyEntryForm = (form: EntryForm | null) => {
+    setEditingDraftIndex(form?.editingIndex ?? null);
+    setSelectedWork(form?.work ?? null);
+    setEpMode(form?.epMode ?? "SINGLE");
+    setEpNum(form?.epNum ?? 1);
+    setEpEndNum(form?.epEndNum ?? 2);
+    setMultiEps(form?.multiEps ?? [1]);
+    setMultiEpCandidate(form?.multiEpCandidate ?? 2);
+    setReviewText(form?.text ?? "");
+    setRating(form?.rating);
+    setUpdateProgress(form?.updateProgress ?? true);
+  };
+
+  const applyComposerDraft = (draft: ComposerDraft) => {
+    setTitle(draft.title);
+    setDraftItems(draft.items);
+    if (draft.mediaType) setComposerMediaType(draft.mediaType);
+    applyEntryForm(draft.form ?? null);
+    setIsPickerOpen(false);
+  };
+
+  // Left the page while sending and came back: take over the outcome
+  useEffect(() => {
+    if (!sendInFlight) return;
+    let cancelled = false;
+    sendInFlight.then(() => {
+      if (cancelled) return;
+      const stored = readStoredDraft(draftStorageKey);
+      applyComposerDraft(stored);
+      setEditingActivityId(stored.editingActivityId ?? null);
+      setParkedDraft(stored.parked ?? null);
+      setIsSending(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only on mount
+  }, []);
 
   const showFeed = !composerOnly;
   useEffect(() => {
@@ -784,24 +983,49 @@ export default function WhatsAppReviewFeed({
   }, [visibleActivities, activities, allFeedback, userProfiles, currentUserUid]);
 
   const openPickerForNew = () => {
-    setEditingDraftIndex(null);
-    setSelectedWork(null);
+    applyEntryForm(null);
     setPickerSearch("");
     setRawSearchResults([]);
-    setEpMode("SINGLE");
-    setEpNum(1);
-    setEpEndNum(2);
-    setMultiEps([1]);
-    setMultiEpCandidate(2);
-    setReviewText("");
-    setRating(undefined);
-    setUpdateProgress(true);
     setIsPickerOpen(true);
+  };
+
+  /** Continues the started entry; chapters may have come out since then. */
+  const resumeEntry = () => {
+    const userWork = userWorks.find((w) => w.work_id === selectedWork?.work_id);
+    if (selectedWork && userWork) {
+      setSelectedWork({
+        ...selectedWork,
+        current_episode: Number(userWork.current_episode) || 0,
+        ...evaluateReviewAvailability(
+          userWork,
+          userAniListDetails[userWork.work_id]
+        ),
+      });
+    }
+    setPickerSearch("");
+    setIsPickerOpen(true);
+  };
+
+  const askToFinishEntry = () => {
+    toast.info(
+      "Erst den angefangenen Eintrag weiterschreiben oder mit dem ✕ verwerfen."
+    );
+  };
+
+  /** Closing keeps what was typed as a started entry. */
+  const closePicker = () => {
+    setIsPickerOpen(false);
+    if (!entryForm) applyEntryForm(null);
   };
 
   const openPickerForEditDraftItem = (idx: number) => {
     const item = draftItems[idx];
-    if (!item) return;
+    if (!item || isSending) return;
+    if (isEntryPending) {
+      if (editingDraftIndex === idx) resumeEntry();
+      else askToFinishEntry();
+      return;
+    }
 
     const existingUserWork = userWorks.find((w) => w.work_id === item.work_id);
     const details = userAniListDetails[item.work_id];
@@ -866,12 +1090,10 @@ export default function WhatsAppReviewFeed({
         ? Math.min(nextEp + 1, work.max_allowed)
         : nextEp + 1
     );
-    setReviewText("");
-    setRating(undefined);
     setUpdateProgress(true);
   };
 
-  const handleSwitchEpMode = (mode: "SINGLE" | "RANGE" | "MULTI") => {
+  const handleSwitchEpMode = (mode: EpisodeMode) => {
     setEpMode(mode);
     if (mode === "RANGE") {
       const hasOtherDrafts = otherDraftItems.some(
@@ -931,42 +1153,7 @@ export default function WhatsAppReviewFeed({
     if (!selectedWork) return;
     const trimmedText = reviewText.trim();
     if (!trimmedText && rating === undefined) return;
-    if (epMode === "MULTI" && multiEps.length === 0) return;
-
-    const maxAllowed =
-      editingDraftIndex === null && selectedWork.max_allowed !== null
-        ? Math.max(1, selectedWork.max_allowed)
-        : null;
-    const clampEp = (val: number) =>
-      maxAllowed !== null
-        ? Math.min(Math.max(1, val), maxAllowed)
-        : Math.max(1, val);
-
-    let finalEpNum = clampEp(epNum || 1);
-    let finalEpEnd: number | undefined = undefined;
-    let finalEpisodes: number[] | undefined = undefined;
-
-    if (epMode === "RANGE") {
-      const start = clampEp(Math.min(epNum || 1, epEndNum || 1));
-      const end = clampEp(Math.max(start, epEndNum || start));
-      finalEpNum = start;
-      if (end > start) {
-        finalEpEnd = end;
-      }
-    } else if (epMode === "MULTI") {
-      const sorted = Array.from(
-        new Set(
-          multiEps.filter(
-            (n) => n >= 1 && (maxAllowed === null || n <= maxAllowed)
-          )
-        )
-      ).sort((a, b) => a - b);
-      if (sorted.length === 0) return;
-      finalEpNum = sorted[sorted.length - 1];
-      if (sorted.length > 1) {
-        finalEpisodes = sorted;
-      }
-    }
+    if (!entrySelection) return;
 
     const prevItem =
       editingDraftIndex !== null ? draftItems[editingDraftIndex] : undefined;
@@ -976,9 +1163,7 @@ export default function WhatsAppReviewFeed({
       work_title: selectedWork.title,
       work_cover: selectedWork.cover,
       media_type: selectedWork.media_type,
-      episode_num: finalEpNum,
-      ...(finalEpEnd ? { episode_end: finalEpEnd } : {}),
-      ...(finalEpisodes ? { episodes: finalEpisodes } : {}),
+      ...entrySelection,
       ...(typeof prevItem?.previous_episode === "number"
         ? { previous_episode: prevItem.previous_episode }
         : {}),
@@ -988,6 +1173,9 @@ export default function WhatsAppReviewFeed({
       text: trimmedText,
       rating,
       updateProgress,
+      ...(prevItem
+        ? { base_episode: prevItem.base_episode }
+        : { base_episode: selectedWork.current_episode }),
     };
 
     if (editingDraftIndex !== null) {
@@ -997,40 +1185,60 @@ export default function WhatsAppReviewFeed({
     } else {
       setDraftItems((prev) => [...prev, newItem]);
     }
-    setEditingDraftIndex(null);
+    applyEntryForm(null);
     setIsPickerOpen(false);
   };
 
   const handleRemoveDraftItem = (index: number) => {
     setDraftItems((prev) => prev.filter((_, idx) => idx !== index));
+    if (editingDraftIndex === null) return;
+    if (editingDraftIndex === index) applyEntryForm(null);
+    else if (editingDraftIndex > index) {
+      setEditingDraftIndex(editingDraftIndex - 1);
+    }
   };
 
   const handleStartEditActivity = (activity: ActivityFeed) => {
     if (activity.action_type !== "REVIEW_LIST") return;
     const items = activity.review_items || [];
-    const firstMediaType = items[0]?.media_type || "ANIME";
+    if (!editingActivityId && (title || draftItems.length > 0 || entryForm)) {
+      setParkedDraft({
+        title,
+        items: draftItems,
+        mediaType: composerMediaType,
+        form: entryForm,
+      });
+    }
     setEditingActivityId(activity.activity_id);
-    setComposerMediaType(firstMediaType);
-    setTitle(activity.text || "");
     // Default updateProgress to FALSE when editing existing posts so fixing a typo
     // never overwrites or rolls back newer episode progress.
-    setDraftItems(
-      items.map((item) => ({
+    applyComposerDraft({
+      title: activity.text || "",
+      items: items.map((item) => ({
         ...item,
         updateProgress: false,
-      }))
-    );
+      })),
+      mediaType: items[0]?.media_type || "ANIME",
+    });
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const handleCancelEditActivity = () => {
+  /** Empties the composer or brings back the new review that was waiting. */
+  const finishDraft = () => {
+    const next = parkedDraft ?? EMPTY_DRAFT;
+    // Written directly as well: after leaving the page the state no longer gets saved
+    writeLocalDraft(draftStorageKey, parkedDraft);
     setEditingActivityId(null);
-    setTitle("");
-    setDraftItems([]);
+    setParkedDraft(null);
+    applyComposerDraft(next);
   };
 
   const handleSendReviewList = async () => {
     if (!currentUserUid || draftItems.length === 0 || isSending) return;
+    if (isEntryPending) {
+      askToFinishEntry();
+      return;
+    }
     if (!isOnline) {
       if (!isNativeApp()) {
         toast.error("Keine Internetverbindung. Senden nicht möglich.");
@@ -1045,13 +1253,41 @@ export default function WhatsAppReviewFeed({
     }
 
     setIsSending(true);
+    let markSendDone = () => {};
+    sendInFlight = new Promise<void>((resolve) => {
+      markSendDone = resolve;
+    });
     try {
       const currentWorkById = new Map<string, UserWork>();
       userWorks.forEach((w) => {
         currentWorkById.set(w.work_id, w);
       });
+      // A restored draft can be sent before the library has loaded
+      const missingIds = new Set(
+        draftItems
+          .map((item) => item.work_id)
+          .filter((workId) => !currentWorkById.has(workId))
+      );
+      await Promise.all(
+        Array.from(missingIds).map(async (workId) => {
+          const work = await getUserWork(currentUserUid, workId);
+          if (work) currentWorkById.set(workId, work);
+        })
+      );
 
-      const itemsToSave: ReviewListItem[] = draftItems.map(
+      // Drafts can be days old: never set back progress that was made since then
+      const sendableItems = draftItems.map(({ base_episode, ...item }) => {
+        const currentEp = Number(
+          currentWorkById.get(item.work_id)?.current_episode || 0
+        );
+        const isOutdated =
+          base_episode !== undefined &&
+          currentEp > base_episode &&
+          getReviewItemTargetEpisode(item) < currentEp;
+        return isOutdated ? { ...item, updateProgress: false } : item;
+      });
+
+      const itemsToSave: ReviewListItem[] = sendableItems.map(
         ({ updateProgress: shouldUpdate, ...rest }) => {
           const targetEp = getReviewItemTargetEpisode(rest);
           const currentEp = Number(
@@ -1086,6 +1322,10 @@ export default function WhatsAppReviewFeed({
           title.trim(),
           itemsToSave
         );
+        if (!updated) {
+          toast.error("Diese Review gibt es nicht mehr.");
+          return;
+        }
 
         // Safely roll back removed items ONLY if the user's progress still matches
         // what that item originally applied (never overwrite newer progress!).
@@ -1114,24 +1354,18 @@ export default function WhatsAppReviewFeed({
         }
 
         // Update progress for items explicitly marked with updateProgress
-        for (const [workId, targetEp] of getProgressTargets(draftItems)) {
+        for (const [workId, targetEp] of getProgressTargets(sendableItems)) {
           await updateEpisodeProgress(currentUserUid, workId, targetEp);
           onProgressUpdated?.(workId, targetEp);
         }
 
-        if (updated) {
-          setActivities((prev) =>
-            prev.map((a) =>
-              a.activity_id === editingActivityId ? updated : a
-            )
-          );
-        }
+        setActivities((prev) =>
+          prev.map((a) => (a.activity_id === editingActivityId ? updated : a))
+        );
 
         getAllEpisodeFeedback(300).then(setAllFeedback).catch(() => {});
 
-        setEditingActivityId(null);
-        setTitle("");
-        setDraftItems([]);
+        finishDraft();
         toast.success("Review aktualisiert.");
       } else {
         const created = await createReviewList(
@@ -1139,13 +1373,24 @@ export default function WhatsAppReviewFeed({
           title.trim(),
           itemsToSave
         );
+        // From here on it is posted: a failing progress update must not offer it again
+        finishDraft();
 
-        await Promise.all(
-          getProgressTargets(draftItems).map(async ([workId, targetEp]) => {
-            await updateEpisodeProgress(currentUserUid, workId, targetEp);
-            onProgressUpdated?.(workId, targetEp);
-          })
-        );
+        try {
+          await Promise.all(
+            getProgressTargets(sendableItems).map(
+              async ([workId, targetEp]) => {
+                await updateEpisodeProgress(currentUserUid, workId, targetEp);
+                onProgressUpdated?.(workId, targetEp);
+              }
+            )
+          );
+        } catch (err) {
+          console.error("Failed to update progress after posting:", err);
+          toast.error(
+            "Dein Fortschritt konnte nicht aktualisiert werden. Die Review ist gepostet."
+          );
+        }
 
         if (created) {
           setActivities((prev) => [created, ...prev]);
@@ -1157,8 +1402,6 @@ export default function WhatsAppReviewFeed({
           getAllEpisodeFeedback(300).then(setAllFeedback).catch(() => {});
         }
 
-        setTitle("");
-        setDraftItems([]);
         setNowMs(Date.now());
         if (isOfflinePendingId(created?.activity_id)) {
           toast.info(
@@ -1172,6 +1415,8 @@ export default function WhatsAppReviewFeed({
       console.error("Failed to send/update review list:", err);
       toast.error("Fehler beim Speichern der Review-Nachricht.");
     } finally {
+      sendInFlight = null;
+      markSendDone();
       setIsSending(false);
     }
   };
@@ -1239,7 +1484,7 @@ export default function WhatsAppReviewFeed({
         prev.filter((fb) => fb.activity_id !== activityId)
       );
       if (editingActivityId === activityId) {
-        handleCancelEditActivity();
+        finishDraft();
       }
       toast.success("Review gelöscht.");
     } catch (err) {
@@ -1452,7 +1697,7 @@ export default function WhatsAppReviewFeed({
               {editingActivityId && (
                 <button
                   type="button"
-                  onClick={handleCancelEditActivity}
+                  onClick={finishDraft}
                   className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-gray-300 text-xs font-semibold transition"
                 >
                   Abbrechen
@@ -1464,7 +1709,8 @@ export default function WhatsAppReviewFeed({
                 {(["ANIME", "MANGA"] as const).map((type) => {
                   const isActive = composerMediaType === type;
                   const isLocked =
-                    draftItems.length > 0 && composerMediaType !== type;
+                    (draftItems.length > 0 || entryForm !== null) &&
+                    composerMediaType !== type;
                   return (
                     <button
                       key={type}
@@ -1568,22 +1814,84 @@ export default function WhatsAppReviewFeed({
             </div>
           )}
 
+          {/* Started entry that has not been added yet */}
+          {isEntryPending && (
+            <div className="flex items-center gap-2.5 bg-surface-inset border border-dashed border-accent-border rounded-xl p-2.5">
+              <button
+                type="button"
+                onClick={resumeEntry}
+                className="flex flex-1 min-w-0 items-center gap-2.5 text-left"
+              >
+                {selectedWork?.cover ? (
+                  <img
+                    src={selectedWork.cover}
+                    alt=""
+                    className="w-8 h-11 rounded object-cover shrink-0 bg-gray-800 opacity-90"
+                  />
+                ) : (
+                  <div className="w-8 h-11 rounded bg-gray-800 shrink-0" />
+                )}
+                <span className="flex-1 min-w-0">
+                  <span className="block text-[11px] text-gray-400 truncate">
+                    <span className="font-semibold text-accent-text">
+                      {editingDraftIndex !== null
+                        ? "Angefangene Änderung"
+                        : "Angefangen"}
+                    </span>
+                    {" · "}
+                    {selectedWork?.title ?? "Werk noch nicht gewählt"}
+                    {selectedWork &&
+                      entrySelection &&
+                      ` · ${formatEpisodeBadge({
+                        ...entrySelection,
+                        media_type: selectedWork.media_type,
+                      })}`}
+                    {typeof rating === "number" && ` · ★ ${rating}/10`}
+                  </span>
+                  <span className="block text-sm text-white truncate mt-0.5">
+                    {reviewText.trim() || "Noch ohne Text"}
+                  </span>
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => applyEntryForm(null)}
+                aria-label="Angefangenen Eintrag verwerfen"
+                title="Verwerfen"
+                className="text-gray-400 hover:text-rose-400 p-1 rounded-lg transition-colors shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
           {/* Composer Action Row */}
           <div className="flex items-center gap-2 pt-1">
             <button
               type="button"
-              onClick={openPickerForNew}
+              onClick={isEntryPending ? resumeEntry : openPickerForNew}
+              disabled={isSending}
               className="flex-1 flex items-center justify-center gap-2 bg-surface-control hover:bg-accent-soft border border-accent-border text-accent-light font-semibold text-sm py-2.5 px-4 rounded-xl transition-colors"
             >
-              <Plus className="w-4 h-4" />
-              {composerMediaType === "MANGA"
+              {isEntryPending ? (
+                <Edit2 className="w-4 h-4" />
+              ) : (
+                <Plus className="w-4 h-4" />
+              )}
+              {isEntryPending
+                ? "Weiterschreiben"
+                : composerMediaType === "MANGA"
                 ? "Manga hinzufügen"
                 : "Anime hinzufügen"}
             </button>
             <button
               type="button"
               onClick={handleSendReviewList}
-              disabled={draftItems.length === 0 || isSending}
+              disabled={
+                draftItems.length === 0 ||
+                isSending ||
+                (editingActivityId !== null && isLoadingFeed)
+              }
               className={`flex items-center justify-center gap-1.5 disabled:bg-gray-800 disabled:text-gray-500 text-white font-bold text-sm py-2.5 px-4 rounded-xl transition-colors shrink-0 ${
                 editingActivityId
                   ? "bg-amber-600 hover:bg-amber-500"
@@ -2248,10 +2556,7 @@ export default function WhatsAppReviewFeed({
       {isPickerOpen && (
         <div
           className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => {
-            setEditingDraftIndex(null);
-            setIsPickerOpen(false);
-          }}
+          onClick={closePicker}
         >
           <div
             className="w-full sm:max-w-md bg-surface border border-gray-800 rounded-t-3xl sm:rounded-2xl p-4 pb-8 sm:pb-4 max-h-[85vh] overflow-y-auto flex flex-col gap-3 shadow-2xl"
@@ -2269,10 +2574,7 @@ export default function WhatsAppReviewFeed({
               </h3>
               <button
                 type="button"
-                onClick={() => {
-                  setEditingDraftIndex(null);
-                  setIsPickerOpen(false);
-                }}
+                onClick={closePicker}
                 className="text-gray-400 hover:text-white hover:bg-white/5 p-1 rounded-lg transition-colors"
                 aria-label="Schließen"
               >

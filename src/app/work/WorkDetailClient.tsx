@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { fetchAniList, GET_WORK_DETAILS } from "@/lib/anilist";
 import { calculateOverallScore } from "@/lib/scoring";
@@ -38,6 +38,7 @@ import {
 } from "@/lib/db/works";
 import { addToHistory } from "@/lib/db/users";
 import { WorkSocialFeed } from "./WorkSocialFeed";
+import { readLocalDraft, writeLocalDraft } from "@/lib/localDrafts";
 import { createActivity } from "@/lib/db/feed";
 import { getUserEpisodeRatingsForWork } from "@/lib/db/feedback";
 import {
@@ -72,6 +73,15 @@ const DEFAULT_EVALUATION: UserWork["evaluation"] = {
   comments: "",
   overallScore: 0,
 };
+
+/** Everything the evaluation form saves with its button. */
+interface EvaluationInput {
+  evaluation: UserWork["evaluation"];
+  hasRomance: boolean;
+  isRomanceMainFocus: boolean;
+  malRated: boolean;
+  watchMode: WatchMode;
+}
 
 const DEFAULT_CLASSIFICATION: UserWork["classification"] = {
   watchMode: "SUB",
@@ -148,6 +158,11 @@ export function WorkDetailClient({ workId }: { workId: string }) {
   const [malRated, setMalRated] = useState(false);
   const [watchMode, setWatchMode] = useState<WatchMode>("SUB");
   const [isSaving, setIsSaving] = useState(false);
+  // Last saved evaluation; anything that differs from it is kept as a draft
+  const [savedEvaluation, setSavedEvaluation] = useState<{
+    draftKey: string;
+    json: string;
+  } | null>(null);
 
   const [episodeRatingStats, setEpisodeRatingStats] = useState<{
     average: number | null;
@@ -164,6 +179,42 @@ export function WorkDetailClient({ workId }: { workId: string }) {
     setPrevEpisodeSync(currentEpisode);
     setEpisodeInputText(String(currentEpisode));
   }
+
+  const applyEvaluationInput = useCallback((input: EvaluationInput) => {
+    setEvaluation(input.evaluation);
+    setHasRomance(input.hasRomance);
+    setIsRomanceMainFocus(input.isRomanceMainFocus);
+    setMalRated(input.malRated);
+    setWatchMode(input.watchMode);
+  }, []);
+
+  const evaluationJson = useMemo(() => {
+    const input: EvaluationInput = {
+      evaluation,
+      hasRomance,
+      isRomanceMainFocus,
+      malRated,
+      watchMode,
+    };
+    return JSON.stringify(input);
+  }, [evaluation, hasRomance, isRomanceMainFocus, malRated, watchMode]);
+  const hasUnsavedEvaluation =
+    savedEvaluation !== null && savedEvaluation.json !== evaluationJson;
+
+  useEffect(() => {
+    writeLocalDraft(
+      savedEvaluation?.draftKey,
+      hasUnsavedEvaluation ? JSON.parse(evaluationJson) : null
+    );
+  }, [savedEvaluation, hasUnsavedEvaluation, evaluationJson]);
+
+  /** Everything entered so far is saved now, also if the page was left meanwhile. */
+  const markEvaluationSaved = (input: EvaluationInput) => {
+    writeLocalDraft(savedEvaluation?.draftKey, null);
+    setSavedEvaluation(
+      (prev) => prev && { ...prev, json: JSON.stringify(input) }
+    );
+  };
 
   useEffect(() => {
     let isMounted = true;
@@ -230,6 +281,13 @@ export function WorkDetailClient({ workId }: { workId: string }) {
         }
 
         const isGenreRomance = media?.genres?.includes("Romance") || false;
+        let saved: EvaluationInput = {
+          evaluation: { ...DEFAULT_EVALUATION },
+          hasRomance: isGenreRomance,
+          isRomanceMainFocus: isGenreRomance,
+          malRated: false,
+          watchMode: "SUB",
+        };
 
         if (userWork) {
           setInLibrary(true);
@@ -241,7 +299,6 @@ export function WorkDetailClient({ workId }: { workId: string }) {
             ...DEFAULT_EVALUATION,
             ...(userWork.evaluation || {}),
           };
-          setEvaluation(mergedEval);
           setExistingClassification({
             ...DEFAULT_CLASSIFICATION,
             ...(userWork.classification || {}),
@@ -253,8 +310,6 @@ export function WorkDetailClient({ workId }: { workId: string }) {
             0;
           lastSavedCommentRef.current = (mergedEval.comments || "").trim();
 
-          setWatchMode(userWork.classification?.watchMode || "SUB");
-          setMalRated(userWork.mal_rated || false);
           setSynchroOffset(userWork.synchro_offset_episodes || 0);
           setSyncOffsetDays(userWork.sync_offset_days || 0);
           if (!ov || ov.manualAvailableEps === undefined) {
@@ -269,8 +324,13 @@ export function WorkDetailClient({ workId }: { workId: string }) {
             typeof mergedEval.isRomanceMainFocus === "boolean"
               ? mergedEval.isRomanceMainFocus
               : isGenreRomance;
-          setHasRomance(savedHasRomance);
-          setIsRomanceMainFocus(savedMainFocus);
+          saved = {
+            evaluation: mergedEval,
+            hasRomance: savedHasRomance,
+            isRomanceMainFocus: savedMainFocus,
+            malRated: userWork.mal_rated || false,
+            watchMode: userWork.classification?.watchMode || "SUB",
+          };
         } else {
           setInLibrary(false);
           setUserWorkStatus("NONE");
@@ -278,15 +338,20 @@ export function WorkDetailClient({ workId }: { workId: string }) {
           setDroppedReason("");
           setSynchroOffset(0);
           setSyncOffsetDays(0);
-          setEvaluation({ ...DEFAULT_EVALUATION });
           setExistingClassification({ ...DEFAULT_CLASSIFICATION });
-          setWatchMode("SUB");
-          setMalRated(false);
-          setHasRomance(isGenreRomance);
-          setIsRomanceMainFocus(isGenreRomance);
           lastSavedScoreRef.current = 0;
           lastSavedCommentRef.current = "";
         }
+
+        const draftKey = user
+          ? `anipulse_evaluation_draft_${user.uid}_${id}`
+          : undefined;
+        const draft = readLocalDraft<EvaluationInput>(draftKey);
+        applyEvaluationInput(draft ?? saved);
+        setSavedEvaluation(
+          draftKey ? { draftKey, json: JSON.stringify(saved) } : null
+        );
+        if (draft) setShowEvaluation(true);
       } catch (err) {
         console.error(err);
       } finally {
@@ -309,7 +374,7 @@ export function WorkDetailClient({ workId }: { workId: string }) {
       isMounted = false;
       unsubscribe();
     };
-  }, [id, reloadTrigger]);
+  }, [id, reloadTrigger, applyEvaluationInput]);
 
   const currentScore = calculateOverallScore({
     evaluation,
@@ -443,6 +508,11 @@ export function WorkDetailClient({ workId }: { workId: string }) {
           mal_rated: malRated,
           added_status: work?.status,
         });
+        // The chosen version (sub/dub) is only stored with the evaluation button
+        if (savedEvaluation) {
+          const before = JSON.parse(savedEvaluation.json) as EvaluationInput;
+          markEvaluationSaved({ ...before, evaluation, malRated });
+        }
         await addToHistory(user.uid, id);
         const title = getAniListTitle(work, "ein Werk");
         await createActivity(
@@ -524,9 +594,16 @@ export function WorkDetailClient({ workId }: { workId: string }) {
       setDroppedReason("");
       setSynchroOffset(0);
       setSyncOffsetDays(0);
-      setEvaluation({ ...DEFAULT_EVALUATION });
+      const emptied: EvaluationInput = {
+        evaluation: { ...DEFAULT_EVALUATION },
+        hasRomance,
+        isRomanceMainFocus,
+        malRated: false,
+        watchMode,
+      };
+      applyEvaluationInput(emptied);
+      markEvaluationSaved(emptied);
       setExistingClassification({ ...DEFAULT_CLASSIFICATION });
-      setMalRated(false);
       lastSavedScoreRef.current = 0;
       lastSavedCommentRef.current = "";
       toast.success("Aus Bibliothek entfernt.");
@@ -577,6 +654,13 @@ export function WorkDetailClient({ workId }: { workId: string }) {
         sync_offset_days: syncOffsetDays,
         auto_added: false,
         status: nextStatus,
+      });
+      markEvaluationSaved({
+        evaluation: finalEval,
+        hasRomance,
+        isRomanceMainFocus,
+        malRated,
+        watchMode,
       });
 
       try {
@@ -1565,6 +1649,21 @@ export function WorkDetailClient({ workId }: { workId: string }) {
                 />
               </div>
 
+              {hasUnsavedEvaluation && (
+                <div className="flex items-center justify-between gap-3 text-xs text-gray-400">
+                  <span>Noch nicht gespeichert, bleibt aber als Entwurf hier.</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      applyEvaluationInput(JSON.parse(savedEvaluation.json))
+                    }
+                    className="shrink-0 font-semibold text-gray-300 hover:text-white transition"
+                  >
+                    Verwerfen
+                  </button>
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={handleSave}
@@ -1579,7 +1678,7 @@ export function WorkDetailClient({ workId }: { workId: string }) {
         )}
 
         {/* --- EPISODE/CHAPTER FEEDBACK SECTION --- */}
-        <WorkSocialFeed workId={id} work={work} />
+        <WorkSocialFeed key={id} workId={id} work={work} />
       </div>
     </div>
   );
