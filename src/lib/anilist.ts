@@ -587,3 +587,56 @@ export async function getWorkTitleAndType(
     return null;
   }
 }
+
+const GET_AIRINGS_FOR_WORKS = `
+  query($ids: [Int], $from: Int, $to: Int, $page: Int) {
+    Page(page: $page, perPage: 50) {
+      pageInfo {
+        hasNextPage
+      }
+      airingSchedules(mediaId_in: $ids, airingAt_greater: $from, airingAt_lesser: $to, sort: TIME) {
+        mediaId
+        episode
+        airingAt
+      }
+    }
+  }
+`;
+
+export interface AniListAiring {
+  mediaId: number;
+  episode: number;
+  airingAt: number;
+}
+
+/** Sendetermine der Werke im Zeitraum (Unix-Sekunden) oder null, wenn AniList nicht antwortet. */
+export async function fetchAniListAirings(
+  ids: number[],
+  fromSec: number,
+  toSec: number
+): Promise<AniListAiring[] | null> {
+  const sortedIds = [...new Set(ids)].sort((a, b) => a - b);
+  if (sortedIds.length === 0) return [];
+  const airings: AniListAiring[] = [];
+  try {
+    for (let page = 1; page <= 10; page++) {
+      const data = await fetchAniList<{
+        Page?: {
+          pageInfo?: { hasNextPage?: boolean };
+          airingSchedules?: AniListAiring[];
+        };
+      }>(GET_AIRINGS_FOR_WORKS, {
+        ids: sortedIds,
+        from: fromSec - 1,
+        to: toSec,
+        page,
+      });
+      airings.push(...(data?.Page?.airingSchedules || []));
+      if (!data?.Page?.pageInfo?.hasNextPage) break;
+    }
+    return airings;
+  } catch (err) {
+    console.warn("AniList airing schedule fetch error", err);
+    return null;
+  }
+}
