@@ -2,20 +2,22 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ChevronDown, Trophy } from "lucide-react";
+import { ChevronRight, Trophy } from "lucide-react";
 import { CalendarOverride } from "@/lib/db/calendar";
 import { workHref } from "@/lib/platform";
 import { useAppStore } from "@/lib/store";
-import { loadWeeklyRanking, WeeklyRankingData } from "@/lib/weeklyRankingData";
+import {
+  loadWeeklyRanking,
+  WeeklyRankingData,
+  WeeklyRankingItem,
+} from "@/lib/weeklyRankingData";
 import { getAniListTitle } from "@/types/anilist";
 import type { EpisodeFeedback } from "@/types/database";
 
-const COLLAPSED_COUNT = 3;
-
 const RANK_CLASSES = [
-  "bg-amber-400/20 text-amber-300 border-amber-400/50",
-  "bg-slate-300/15 text-slate-200 border-slate-300/40",
-  "bg-orange-700/25 text-orange-300 border-orange-600/50",
+  "bg-amber-400 text-black",
+  "bg-slate-300 text-black",
+  "bg-orange-600 text-white",
 ];
 
 interface WeeklyRankingProps {
@@ -36,6 +38,10 @@ function formatScore(value: number): string {
   return value.toLocaleString("de-DE", { maximumFractionDigits: 2 });
 }
 
+function getItemKey(item: WeeklyRankingItem): string {
+  return `${item.work_id}_${item.episode}`;
+}
+
 export function WeeklyRanking({
   feedback,
   calendarOverrides,
@@ -44,7 +50,7 @@ export function WeeklyRanking({
   const setContentType = useAppStore((s) => s.setContentType);
   const [data, setData] = useState<WeeklyRankingData | null>(null);
   const [failed, setFailed] = useState(false);
-  const [isExpanded, setIsExpanded] = useState(false);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (!feedback) return;
@@ -66,10 +72,10 @@ export function WeeklyRanking({
 
   const isManga = contentType === "MANGA";
   const items = (isManga ? data?.manga : data?.anime) ?? [];
-  const visibleItems = isExpanded ? items : items.slice(0, COLLAPSED_COUNT);
+  const selected = items.find((item) => getItemKey(item) === selectedKey);
 
   return (
-    <section className="flex flex-col gap-3">
+    <section className="flex flex-col gap-2">
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-sm font-bold text-white flex items-center gap-2 min-w-0">
           <Trophy className="w-4 h-4 text-accent-text shrink-0" />
@@ -103,96 +109,70 @@ export function WeeklyRanking({
       </div>
 
       {!data && !failed ? (
-        <div className="h-32 rounded-2xl bg-surface border border-white/5 animate-pulse" />
-      ) : !data ? (
-        <p className="bg-surface/70 border border-white/10 rounded-2xl p-3.5 text-xs text-gray-400">
-          Ranking konnte nicht geladen werden.
+        <div className="h-16 rounded-xl bg-surface border border-white/5 animate-pulse" />
+      ) : items.length === 0 ? (
+        <p className="text-xs text-gray-400">
+          {!data
+            ? "Ranking konnte nicht geladen werden."
+            : `Noch keine bewerteten ${isManga ? "Kapitel" : "Folgen"} aus dieser Woche.`}
         </p>
       ) : (
-        <div className="bg-surface border border-white/10 rounded-2xl p-2 flex flex-col gap-1">
-          {items.length === 0 ? (
-            <p className="p-1.5 text-xs text-gray-400">
-              Noch keine Bewertungen für{" "}
-              {isManga
-                ? "Kapitel, die diese Woche erschienen sind."
-                : "Folgen, die diese Woche erschienen sind."}
-            </p>
-          ) : (
-            <ol className="flex flex-col gap-1">
-              {visibleItems.map((item, idx) => {
-                const cover =
-                  item.media.coverImage?.medium || item.media.coverImage?.large;
-                return (
-                  <li key={`${item.work_id}_${item.episode}`}>
-                    <Link
-                      href={workHref(item.work_id)}
-                      className="flex items-center gap-2.5 p-1.5 rounded-xl hover:bg-white/5 transition-colors"
-                    >
-                      <span
-                        className={`w-7 h-7 rounded-full border text-xs font-bold flex items-center justify-center shrink-0 ${
-                          RANK_CLASSES[idx] ??
-                          "bg-white/5 text-gray-400 border-white/10"
-                        }`}
-                      >
-                        {idx + 1}
-                      </span>
-                      {cover ? (
-                        <img
-                          src={cover}
-                          alt=""
-                          className="w-9 h-12 rounded-lg object-cover bg-gray-800 shrink-0"
-                        />
-                      ) : (
-                        <span className="w-9 h-12 rounded-lg bg-gray-800 shrink-0" />
-                      )}
-                      <span className="flex-1 min-w-0 flex flex-col gap-0.5">
-                        <span className="text-xs font-bold text-white truncate">
-                          {getAniListTitle(item.media, `Werk #${item.work_id}`)}
-                        </span>
-                        <span className="text-[11px] text-gray-400">
-                          {isManga ? "Kapitel" : "Folge"} {item.episode} ·{" "}
-                          {item.count}{" "}
-                          {item.count === 1 ? "Bewertung" : "Bewertungen"}
-                        </span>
-                      </span>
-                      <span className="flex flex-col items-end shrink-0">
-                        <span className="text-sm font-bold text-accent-text">
-                          {formatScore(item.score)}
-                        </span>
-                        <span className="text-[11px] text-gray-400">
-                          Ø {formatScore(item.average)}
-                        </span>
-                      </span>
-                    </Link>
-                  </li>
-                );
-              })}
-            </ol>
-          )}
+        <ol className="flex gap-2 overflow-x-auto scrollbar-hide">
+          {items.map((item, idx) => {
+            const key = getItemKey(item);
+            const isSelected = key === selectedKey;
+            const cover =
+              item.media.coverImage?.medium || item.media.coverImage?.large;
+            return (
+              <li key={key} className="shrink-0">
+                <button
+                  type="button"
+                  aria-expanded={isSelected}
+                  aria-label={`Platz ${idx + 1}: ${getAniListTitle(
+                    item.media,
+                    `Werk #${item.work_id}`
+                  )}`}
+                  onClick={() => setSelectedKey(isSelected ? null : key)}
+                  className={`relative block w-12 h-16 rounded-lg overflow-hidden bg-gray-800 border transition-colors ${
+                    isSelected ? "border-accent-border-strong" : "border-white/10"
+                  }`}
+                >
+                  {cover && (
+                    <img
+                      src={cover}
+                      alt=""
+                      className="w-full h-full object-cover"
+                    />
+                  )}
+                  <span
+                    className={`absolute top-0 left-0 min-w-5 h-5 px-1 rounded-br-lg text-[11px] font-bold flex items-center justify-center ${
+                      RANK_CLASSES[idx] ?? "bg-black/75 text-white"
+                    }`}
+                  >
+                    {idx + 1}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ol>
+      )}
 
-          {items.length > COLLAPSED_COUNT && (
-            <button
-              type="button"
-              onClick={() => setIsExpanded((open) => !open)}
-              aria-expanded={isExpanded}
-              className="flex items-center justify-center gap-1 py-1.5 text-xs font-bold text-accent-text hover:text-accent-light transition-colors"
-            >
-              {isExpanded ? "Weniger anzeigen" : `Alle ${items.length} anzeigen`}
-              <ChevronDown
-                className={`w-3.5 h-3.5 transition-transform ${
-                  isExpanded ? "rotate-180" : ""
-                }`}
-              />
-            </button>
-          )}
-
-          {items.length > 0 && (
-            <p className="px-1.5 pb-1 text-[11px] text-gray-500 leading-snug">
-              Je mehr Leute bewerten, desto näher liegt die Punktzahl am
-              Durchschnitt (Ø).
-            </p>
-          )}
-        </div>
+      {selected && (
+        <Link
+          href={workHref(selected.work_id)}
+          className="flex items-center gap-1.5 text-[11px] text-gray-400 hover:text-gray-200 transition-colors"
+        >
+          <span className="font-bold text-white truncate">
+            {getAniListTitle(selected.media, `Werk #${selected.work_id}`)}
+          </span>
+          <span className="whitespace-nowrap">
+            {isManga ? "Kap." : "Folge"} {selected.episode} · Ø{" "}
+            {formatScore(selected.average)} ({selected.count}{" "}
+            {selected.count === 1 ? "Bewertung" : "Bewertungen"})
+          </span>
+          <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+        </Link>
       )}
     </section>
   );
