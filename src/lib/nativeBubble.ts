@@ -123,6 +123,7 @@ export function useFloatingReviewButton() {
     waitingForPermission.current = false;
     try {
       setStatus(await plugin.setEnabled({ enabled: false }));
+      toast.success("Schwebender Button ist aus.");
     } catch {
       toast.error("Der schwebende Button konnte nicht ausgeschaltet werden.");
     }
