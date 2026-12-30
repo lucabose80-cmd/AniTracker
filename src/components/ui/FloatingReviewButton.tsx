@@ -12,12 +12,15 @@ export function MinimizeToBubbleButton() {
     <button
       type="button"
       onClick={isActive ? minimizeWindow : enable}
-      className="flex items-center justify-center gap-2 rounded-xl border border-accent-border bg-accent-soft hover:bg-accent-soft-hover px-4 py-2.5 text-xs font-semibold text-accent-light transition-colors"
+      title={
+        isActive
+          ? "Minimieren und beim Lesen bewerten"
+          : "Schwebenden Button zum Bewerten einschalten"
+      }
+      className="-my-3 flex items-center gap-1.5 self-end px-1 py-2 text-[11px] font-medium text-gray-400 hover:text-accent-light transition-colors"
     >
-      <PictureInPicture2 size={15} />
-      {isActive
-        ? "Minimieren und beim Lesen bewerten"
-        : "Schwebenden Button zum Bewerten einschalten"}
+      <PictureInPicture2 size={13} />
+      {isActive ? "Beim Lesen bewerten" : "Schwebenden Button einschalten"}
     </button>
   );
 }

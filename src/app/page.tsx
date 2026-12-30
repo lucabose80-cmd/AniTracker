@@ -422,13 +422,14 @@ function HomeContent() {
         )}
       </section>
 
-      {currentUserUid && <MinimizeToBubbleButton />}
       {currentUserUid && (
         <WeeklyRanking
           feedback={isLoadingCalendar ? null : feedback}
           calendarOverrides={calendarOverrides}
         />
       )}
+
+      {currentUserUid && <MinimizeToBubbleButton />}
 
       {/* WHATSAPP-STYLE REVIEW COMPOSER & FEED */}
       <WhatsAppReviewFeed
