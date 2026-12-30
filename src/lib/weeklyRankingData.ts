@@ -7,6 +7,7 @@ import {
   zonedWallTimeToUtcMs,
 } from "@/lib/db/calendar";
 import { getUserWork } from "@/lib/db/works";
+import { isNativeOffline } from "@/lib/nativeOffline";
 import {
   buildWeeklyRanking,
   coversEpisode,
@@ -69,7 +70,7 @@ function getCustomReleases(
   nowMs: number
 ): ReleaseEvent[] {
   if (!over || over.manualAvailableEps == null) return [];
-  const available = Number(over.manualAvailableEps);
+  let available = Number(over.manualAvailableEps);
   const intervalSec =
     Math.max(1, Number(over.releaseFrequency) || 1) * 7 * DAY_SEC;
 
@@ -88,6 +89,7 @@ function getCustomReleases(
     const previousSec = (next.airingAt ?? 0) - intervalSec;
     if (previousSec * 1000 >= (start?.getTime() ?? 0)) {
       lastReleaseSec = previousSec;
+      available = next.availableEpisodes;
     }
   }
   if (lastReleaseSec <= 0) return [];
@@ -160,14 +162,38 @@ export async function loadWeeklyRanking(
       .get(airing.mediaId.toString())
       ?.push({ episode: airing.episode, at: airing.airingAt });
   });
-  const missingAirings = new Set(airings ? [] : airingIds.map(String));
+  // Ohne Antwort von AniList oder offline mit veralteten Terminen: selbst berechnen
+  const offline = isNativeOffline();
+  const computedWorks = new Set(
+    airingIds
+      .filter(
+        (id) =>
+          !airings ||
+          (offline &&
+            !airings.some(
+              (a) => a.mediaId === id && a.airingAt >= week.startSec
+            ))
+      )
+      .map(String)
+  );
+  if (offline) {
+    // Eigene Rhythmen zählt offline nur die Kalenderberechnung weiter
+    for (const [workId] of mediaById) {
+      if (overrides[workId]?.manualAvailableEps != null) {
+        computedWorks.add(workId);
+      }
+    }
+  }
 
   const getSubEpisodes = (workId: string): number[] => {
     const media = mediaById.get(workId);
     if (!media) return [];
-    return missingAirings.has(workId)
-      ? getComputedEpisodes(media, overrides[workId], null, week)
-      : getEpisodesReleasedInWeek(releasesByWork.get(workId) ?? [], week);
+    return [
+      ...getEpisodesReleasedInWeek(releasesByWork.get(workId) ?? [], week),
+      ...(computedWorks.has(workId)
+        ? getComputedEpisodes(media, overrides[workId], null, week)
+        : []),
+    ];
   };
 
   // 2. Wer eine andere Anime-Folge bewertet hat, schaut vielleicht mit Dub-Versatz
@@ -194,7 +220,7 @@ export async function loadWeeklyRanking(
       };
       if (!media || !userWork || (!shift.episodes && !shift.days)) return;
       const useComputed =
-        missingAirings.has(workId) ||
+        computedWorks.has(workId) ||
         (media.status === "FINISHED" && shift.episodes > 0);
       shiftedEpisodes.set(key, [
         ...getEpisodesReleasedInWeek(
