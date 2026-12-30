@@ -15,11 +15,12 @@ import {
   getCalendarOverrides,
 } from "@/lib/db/calendar";
 import { getPausedWorksMap, WorkPauseRecord } from "@/lib/db/pauses";
-import { UserWork } from "@/types/database";
+import { EpisodeFeedback, UserWork } from "@/types/database";
 import { AniListMedia, getAniListTitle } from "@/types/anilist";
 import { useAppStore } from "@/lib/store";
 import { toast } from "@/lib/ui-feedback";
 import WhatsAppReviewFeed from "@/components/ui/WhatsAppReviewFeed";
+import { WeeklyRanking } from "@/components/ui/WeeklyRanking";
 import { isNativeApp, workHref } from "@/lib/platform";
 import { syncNativeReleaseNotifications } from "@/lib/nativeReleaseNotifications";
 
@@ -76,6 +77,7 @@ function HomeContent() {
   const [pausedWorksMap, setPausedWorksMap] = useState<
     Record<string, WorkPauseRecord>
   >({});
+  const [feedback, setFeedback] = useState<EpisodeFeedback[] | null>(null);
   const [isLoadingCalendar, setIsLoadingCalendar] = useState(false);
   const [justIncrementedIds, setJustIncrementedIds] = useState<Set<string>>(
     new Set()
@@ -419,6 +421,13 @@ function HomeContent() {
         )}
       </section>
 
+      {currentUserUid && (
+        <WeeklyRanking
+          feedback={isLoadingCalendar ? null : feedback}
+          calendarOverrides={calendarOverrides}
+        />
+      )}
+
       {/* WHATSAPP-STYLE REVIEW COMPOSER & FEED */}
       <WhatsAppReviewFeed
         currentUserUid={currentUserUid}
@@ -428,6 +437,7 @@ function HomeContent() {
         pausedWorksMap={pausedWorksMap}
         highlightActivityId={highlightActivityId}
         onProgressUpdated={handleProgressUpdatedFromFeed}
+        onFeedbackChanged={setFeedback}
       />
     </div>
   );

@@ -103,6 +103,8 @@ interface WhatsAppReviewFeedProps {
   pausedWorksMap?: Record<string, WorkPauseRecord>;
   highlightActivityId?: string | null;
   onProgressUpdated?: (workId: string, newEp: number) => void;
+  /** Meldet die geladenen Bewertungen, auch nach Posten, Bearbeiten und Löschen */
+  onFeedbackChanged?: (feedback: EpisodeFeedback[]) => void;
 }
 
 function getRatingBadgeClass(rating: number): string {
@@ -189,6 +191,7 @@ export default function WhatsAppReviewFeed({
   pausedWorksMap = {},
   highlightActivityId = null,
   onProgressUpdated,
+  onFeedbackChanged,
 }: WhatsAppReviewFeedProps) {
   const isOnline = useAppStore((s) => s.isOnline);
   const contentType = useAppStore((s) => s.contentType);
@@ -321,6 +324,10 @@ export default function WhatsAppReviewFeed({
       cancelled = true;
     };
   }, [currentUserUid, reloadTrigger]);
+
+  useEffect(() => {
+    if (!isLoadingFeed) onFeedbackChanged?.(allFeedback);
+  }, [isLoadingFeed, allFeedback, onFeedbackChanged]);
 
   // Fetch missing AniList metadata for RATING activities not in current user's library
   useEffect(() => {
