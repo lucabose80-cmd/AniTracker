@@ -67,7 +67,6 @@ export function WeeklyRanking({
   const isManga = contentType === "MANGA";
   const items = (isManga ? data?.manga : data?.anime) ?? [];
   const visibleItems = isExpanded ? items : items.slice(0, COLLAPSED_COUNT);
-  const missing = isManga ? data?.mangaWithoutSchedule ?? [] : [];
 
   return (
     <section className="flex flex-col gap-3">
@@ -191,15 +190,6 @@ export function WeeklyRanking({
             <p className="px-1.5 pb-1 text-[11px] text-gray-500 leading-snug">
               Je mehr Leute bewerten, desto näher liegt die Punktzahl am
               Durchschnitt (Ø).
-            </p>
-          )}
-          {missing.length > 0 && (
-            <p className="px-1.5 pb-1 text-[11px] text-amber-300/80 leading-snug">
-              Nicht dabei, weil der Release-Rhythmus fehlt:{" "}
-              {missing.map((m) => getAniListTitle(m)).join(", ")}.{" "}
-              <Link href="/calendar" className="underline">
-                Im Kalender einstellen
-              </Link>
             </p>
           )}
         </div>

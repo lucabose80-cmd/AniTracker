@@ -31,8 +31,6 @@ export interface WeeklyRankingData {
   week: WeekRange;
   anime: WeeklyRankingItem[];
   manga: WeeklyRankingItem[];
-  /** Diese Woche bewertete, laufende Manga, zu denen kein Release-Termin bekannt ist. */
-  mangaWithoutSchedule: AniListMedia[];
 }
 
 /** Aktuelle Woche ab Montag 0 Uhr deutscher Zeit. */
@@ -221,20 +219,9 @@ export async function loadWeeklyRanking(
     media: mediaById.get(entry.work_id) as AniListMedia,
   }));
 
-  const ratedThisWeek = new Set(
-    rated.filter((fb) => fb.timestamp >= weekStartIso).map((fb) => fb.work_id)
-  );
   return {
     week,
     anime: items.filter((item) => item.media.type !== "MANGA"),
     manga: items.filter((item) => item.media.type === "MANGA"),
-    mangaWithoutSchedule: [...ratedThisWeek]
-      .map((workId) => mediaById.get(workId))
-      .filter(
-        (media): media is AniListMedia =>
-          media?.type === "MANGA" &&
-          media.status === "RELEASING" &&
-          releasesByWork.get(media.id.toString())?.length === 0
-      ),
   };
 }
