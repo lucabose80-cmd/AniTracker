@@ -13,6 +13,7 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Point;
+import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.IBinder;
@@ -27,6 +28,9 @@ import android.widget.TextView;
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
+import androidx.core.view.ViewCompat;
+
+import java.util.Collections;
 
 import de.lucabose.anipulse.MainActivity;
 import de.lucabose.anipulse.R;
@@ -183,6 +187,12 @@ public class BubbleService extends Service {
         view.setContentDescription(getString(R.string.bubble_open));
         view.setAlpha(0.92f);
         view.setElevation(dp(6));
+
+        // The button sits at the screen edge, where a drag would otherwise be the back gesture.
+        ViewCompat.setSystemGestureExclusionRects(
+            view,
+            Collections.singletonList(new Rect(0, 0, dp(56), dp(56)))
+        );
 
         WindowManager.LayoutParams params = overlayParams(dp(56), 0);
         Point screen = screenSize();
