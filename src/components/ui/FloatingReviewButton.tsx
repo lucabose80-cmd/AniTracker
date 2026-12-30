@@ -3,25 +3,37 @@
 import { PictureInPicture2 } from "lucide-react";
 import { minimizeWindow, useFloatingReviewButton } from "@/lib/nativeBubble";
 
-/** Shortcut on the start page: switches the button on once, afterwards minimizes the app. */
+/** Shortcut on the start page: switches the button on, minimizes the app or switches it off. */
 export function MinimizeToBubbleButton() {
-  const { status, isActive, enable } = useFloatingReviewButton();
+  const { status, isActive, enable, disable } = useFloatingReviewButton();
   if (!status) return null;
 
   return (
-    <button
-      type="button"
-      onClick={isActive ? minimizeWindow : enable}
-      title={
-        isActive
-          ? "Minimieren und beim Lesen bewerten"
-          : "Schwebenden Button zum Bewerten einschalten"
-      }
-      className="-my-3 flex items-center gap-1.5 self-end px-1 py-2 text-[11px] font-medium text-gray-400 hover:text-accent-light transition-colors"
-    >
-      <PictureInPicture2 size={13} />
-      {isActive ? "Beim Lesen bewerten" : "Schwebenden Button einschalten"}
-    </button>
+    <div className="-my-3 flex items-center gap-2 self-end text-[11px] font-medium text-gray-400">
+      <button
+        type="button"
+        onClick={isActive ? minimizeWindow : enable}
+        title={
+          isActive
+            ? "Minimieren und beim Lesen bewerten"
+            : "Schwebenden Button zum Bewerten einschalten"
+        }
+        className="flex items-center gap-1.5 px-1 py-2 hover:text-accent-light transition-colors"
+      >
+        <PictureInPicture2 size={13} />
+        {isActive ? "Beim Lesen bewerten" : "Schwebenden Button einschalten"}
+      </button>
+      {isActive && (
+        <button
+          type="button"
+          onClick={disable}
+          aria-label="Schwebenden Button ausschalten"
+          className="border-l border-gray-700 py-2 pl-3 pr-1 hover:text-white transition-colors"
+        >
+          Ausschalten
+        </button>
+      )}
+    </div>
   );
 }
 
