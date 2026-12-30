@@ -96,6 +96,13 @@ const OUTBOX_KEY = "offline_outbox_v1";
 const MAX_PERSISTED_MEDIA = 800;
 const MAX_PERSISTED_QUERIES = 120;
 const MAX_FS_SNAPSHOTS = 60;
+// Copies for a single work or post. All others are needed to open the app offline.
+const DETAIL_SNAPSHOT_PREFIXES = [
+  "fs:user_work:",
+  "fs:calendar_override:",
+  "fs:work_episode_feedback:",
+  "fs:activity_comments:",
+];
 const FLUSH_DEBOUNCE_MS = 400;
 
 interface CachedMediaEntry {
@@ -281,14 +288,15 @@ function ensureHydrated(): Promise<void> {
 
 function trimByTimestamp<K, V extends { timestamp: number }>(
   map: Map<K, V>,
-  maxEntries: number
+  maxEntries: number,
+  canRemove: (key: K) => boolean = () => true
 ): void {
   if (map.size <= maxEntries) return;
   const excess = map.size - maxEntries;
-  const sorted = Array.from(map.entries()).sort(
-    (a, b) => a[1].timestamp - b[1].timestamp
-  );
-  for (let i = 0; i < excess; i++) {
+  const sorted = Array.from(map.entries())
+    .filter(([key]) => canRemove(key))
+    .sort((a, b) => a[1].timestamp - b[1].timestamp);
+  for (let i = 0; i < Math.min(excess, sorted.length); i++) {
     map.delete(sorted[i][0]);
   }
 }
@@ -329,7 +337,9 @@ function setNativeFsSnapshot(cacheKey: string, data: unknown): void {
   ensureHydrated()
     .then(() => {
       fsMap.set(cacheKey, { data, timestamp: now });
-      trimByTimestamp(fsMap, MAX_FS_SNAPSHOTS);
+      trimByTimestamp(fsMap, MAX_FS_SNAPSHOTS, (key) =>
+        DETAIL_SNAPSHOT_PREFIXES.some((prefix) => key.startsWith(prefix))
+      );
       scheduleFsFlush();
       notifyNativeOfflineChanges();
     })
@@ -512,6 +522,31 @@ export async function removeNativeOutboxJob(jobId: string): Promise<boolean> {
     await persistOutboxNow();
     return true;
   });
+}
+
+/** Removes a sent entry, unless it was changed again while it was being sent. */
+export async function finishNativeOutboxJob(sent: NativeOutboxJob): Promise<void> {
+  await withOutboxLock(async () => {
+    outboxJobs = outboxJobs.filter(
+      (job) =>
+        job.id !== sent.id ||
+        (job.type === "WORK_PATCH" &&
+          sent.type === "WORK_PATCH" &&
+          job.updatedAt !== sent.updatedAt)
+    );
+    await persistOutboxNow();
+  });
+}
+
+/** Id and time on the server for a waiting review, the same on every attempt. */
+export function fixedForPending(job: { id: string; createdAt: string }): {
+  id: string;
+  timestamp: string;
+} {
+  return {
+    id: job.id.replace(OFFLINE_PENDING_PREFIX, ""),
+    timestamp: job.createdAt,
+  };
 }
 
 export async function enqueueOfflineWorkPatch(

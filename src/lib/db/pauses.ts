@@ -1,5 +1,5 @@
-import { db } from '@/lib/firebase';
-import { doc, setDoc, getDocs, collection, deleteDoc } from 'firebase/firestore';
+import { db, getDocsOnline } from '@/lib/firebase';
+import { doc, setDoc, collection, deleteDoc } from 'firebase/firestore';
 import { assertNativeOnlineWrite, withNativeOfflineRead } from '@/lib/nativeOffline';
 
 import type { PauseSource } from '@/lib/breaks/types';
@@ -80,7 +80,7 @@ export async function getPausedWorksMap(): Promise<Record<string, WorkPauseRecor
   const rawMap = await withNativeOfflineRead(
     'fs:work_pauses',
     async () => {
-      const snap = await getDocs(collection(firestore, 'work_pauses'));
+      const snap = await getDocsOnline(collection(firestore, 'work_pauses'));
       const allMap: Record<string, WorkPauseRecord> = {};
       snap.forEach((d) => {
         const data = d.data() as WorkPauseRecord;

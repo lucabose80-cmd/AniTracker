@@ -1,4 +1,4 @@
-import { db } from "@/lib/firebase";
+import { db, getDocsOnline } from "@/lib/firebase";
 import {
   collection,
   doc,
@@ -149,7 +149,7 @@ export async function getGlobalFeed(
       const feedRef = collection(firestore, "activity_feed");
       const q = query(feedRef, orderBy("timestamp", "desc"), limit(limitCount));
 
-      const snapshot = await getDocs(q);
+      const snapshot = await getDocsOnline(q);
       const activities: ActivityFeed[] = [];
       snapshot.forEach((docSnap) => {
         const data = docSnap.data();
@@ -371,7 +371,7 @@ export async function getActivityComments(
       const commentsRef = collection(firestore, "activity_comments");
       // Properly filter by activity_id in Firestore so >100 total comments never cause missing replies
       const q = query(commentsRef, where("activity_id", "==", activityId));
-      const snapshot = await getDocs(q);
+      const snapshot = await getDocsOnline(q);
 
       const comments: ActivityComment[] = [];
       snapshot.forEach((docSnap) => {
@@ -419,7 +419,7 @@ export async function getInAppNotifications(
       async () => {
         const notifRef = collection(firestore, "notifications");
         const q = query(notifRef, where("user_id", "==", userId));
-        const snap = await getDocs(q);
+        const snap = await getDocsOnline(q);
 
         const notifications: InAppNotification[] = [];
         snap.forEach((d) => {
