@@ -19,6 +19,17 @@ import { confirmAction, toast } from "@/lib/ui-feedback";
 import { SpoilerText } from "@/components/ui/SpoilerText";
 import { profileHref } from "@/lib/platform";
 import { isOfflinePendingId } from "@/lib/nativeOffline";
+import { readLocalDraft, writeLocalDraft } from "@/lib/localDrafts";
+
+interface QuickFeedbackDraft {
+  episode: string;
+  text: string;
+  rating: string;
+}
+
+function getQuickDraftKey(uid: string, workId: string): string {
+  return `anipulse_quick_feedback_draft_${uid}_${workId}`;
+}
 
 function sortFeedbackDesc(a: EpisodeFeedback, b: EpisodeFeedback): number {
   if (b.episode_num !== a.episode_num) {
@@ -75,9 +86,31 @@ export function WorkSocialFeed({
   const unitLabel = isManga ? "Kapitel" : "Folge";
 
   useEffect(() => {
-    const unsub = auth.onAuthStateChanged((u) => setCurrentUserUid(u?.uid));
+    const unsub = auth.onAuthStateChanged((u) => {
+      setCurrentUserUid(u?.uid);
+      const draft = u
+        ? readLocalDraft<QuickFeedbackDraft>(getQuickDraftKey(u.uid, workId))
+        : null;
+      if (!draft) return;
+      setEpInput(draft.episode);
+      setTextInput(draft.text);
+      setRatingInput(draft.rating);
+      setShowQuickForm(true);
+    });
     return unsub;
-  }, []);
+  }, [workId]);
+
+  const draftKey = currentUserUid
+    ? getQuickDraftKey(currentUserUid, workId)
+    : undefined;
+  useEffect(() => {
+    const draft: QuickFeedbackDraft = {
+      episode: epInput,
+      text: textInput,
+      rating: ratingInput,
+    };
+    writeLocalDraft(draftKey, textInput.trim() || ratingInput ? draft : null);
+  }, [draftKey, epInput, textInput, ratingInput]);
 
   useEffect(() => {
     let active = true;
@@ -173,6 +206,8 @@ export function WorkSocialFeed({
       });
 
       if (created) {
+        // Directly as well: the page may have been left while sending
+        writeLocalDraft(draftKey, null);
         setFeedbackItems((prev) => [created, ...prev].sort(sortFeedbackDesc));
         setTextInput("");
         setRatingInput("");
@@ -336,7 +371,11 @@ export function WorkSocialFeed({
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setShowQuickForm(false)}
+              onClick={() => {
+                setTextInput("");
+                setRatingInput("");
+                setShowQuickForm(false);
+              }}
               className="rounded-xl border border-gray-800 bg-white/5 px-3.5 py-2 text-xs font-semibold text-gray-300 hover:bg-white/10 transition"
             >
               Abbrechen
