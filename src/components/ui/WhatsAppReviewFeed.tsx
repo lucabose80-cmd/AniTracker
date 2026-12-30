@@ -109,6 +109,8 @@ interface WhatsAppReviewFeedProps {
     draftStorageKey: string;
     onPosted: () => void;
   };
+  /** Meldet die geladenen Bewertungen, auch nach Posten, Bearbeiten und Löschen */
+  onFeedbackChanged?: (feedback: EpisodeFeedback[]) => void;
 }
 
 interface StoredDraft {
@@ -212,6 +214,7 @@ export default function WhatsAppReviewFeed({
   highlightActivityId = null,
   onProgressUpdated,
   composerOnly,
+  onFeedbackChanged,
 }: WhatsAppReviewFeedProps) {
   const draftStorageKey = composerOnly?.draftStorageKey;
   const [initialDraft] = useState(() => readStoredDraft(draftStorageKey));
@@ -374,6 +377,10 @@ export default function WhatsAppReviewFeed({
     const timer = window.setTimeout(() => setNowMs(Date.now()), 0);
     return () => window.clearTimeout(timer);
   }, [showFeed, userAniListDetails]);
+
+  useEffect(() => {
+    if (!isLoadingFeed) onFeedbackChanged?.(allFeedback);
+  }, [isLoadingFeed, allFeedback, onFeedbackChanged]);
 
   // Fetch missing AniList metadata for RATING activities not in current user's library
   useEffect(() => {
