@@ -12,6 +12,7 @@ import {
   markReviewOverlayChanged,
   minimizeWindow,
   openMainApp,
+  turnOffFromReviewWindow,
 } from "@/lib/nativeBubble";
 import { mergeStoredNativeSnapshots } from "@/lib/nativeOffline";
 import { syncNativeOfflineOutbox } from "@/lib/nativeOfflineSync";
@@ -126,14 +127,24 @@ export function ReviewOverlayClient() {
       <div className="mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col rounded-t-3xl border-t border-white/10 bg-app shadow-2xl">
         <div className="flex items-center justify-between gap-3 border-b border-gray-800 px-4 py-3">
           <h1 className="text-sm font-bold text-white">Bewerten</h1>
-          <button
-            type="button"
-            onClick={minimizeWindow}
-            className="flex items-center gap-1.5 rounded-xl bg-white/5 hover:bg-white/10 px-3 py-2 text-xs font-semibold text-gray-200 transition-colors"
-          >
-            <ChevronDown size={15} />
-            Weiterlesen
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={turnOffFromReviewWindow}
+              aria-label="Schwebenden Button ausschalten"
+              className="px-3 py-2 text-xs font-medium text-gray-400 hover:text-white transition-colors"
+            >
+              Ausschalten
+            </button>
+            <button
+              type="button"
+              onClick={minimizeWindow}
+              className="flex items-center gap-1.5 rounded-xl bg-white/5 hover:bg-white/10 px-3 py-2 text-xs font-semibold text-gray-200 transition-colors"
+            >
+              <ChevronDown size={15} />
+              Weiterlesen
+            </button>
+          </div>
         </div>
 
         <div
