@@ -3,7 +3,7 @@ import { Capacitor, registerPlugin } from "@capacitor/core";
 import { mergeStoredNativeSnapshots } from "@/lib/nativeOffline";
 import { isNativeApp } from "@/lib/platform";
 import { useAppStore } from "@/lib/store";
-import { toast } from "@/lib/ui-feedback";
+import { confirmAction, toast } from "@/lib/ui-feedback";
 
 export const REVIEW_OVERLAY_PATH = "/review-overlay";
 
@@ -38,6 +38,24 @@ export function isReviewOverlayPath(pathname: string | null): boolean {
 
 export function minimizeWindow(): void {
   if (isBubbleAvailable()) plugin.minimize().catch(() => {});
+}
+
+/** Switches the button off from the floating window, after asking, and returns to the reading app. */
+export async function turnOffFromReviewWindow(): Promise<void> {
+  if (!isBubbleAvailable()) return;
+  const confirmed = await confirmAction({
+    title: "Schwebenden Button ausschalten?",
+    message:
+      "Er verschwindet, bis du ihn in AniPulse auf der Startseite oder im Profil wieder einschaltest.",
+    confirmLabel: "Ausschalten",
+  });
+  if (!confirmed) return;
+  try {
+    await plugin.setEnabled({ enabled: false });
+    minimizeWindow();
+  } catch {
+    toast.error("Der schwebende Button konnte nicht ausgeschaltet werden.");
+  }
 }
 
 export function openMainApp(): void {
